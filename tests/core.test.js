@@ -38,3 +38,7 @@ test('Android bookmark metadata retained through library import',()=>{
  const b=validateBackup({format:'focus-backup',version:1,books:[{id:'a',title:'A',text:'one two',bookmarks:[{pos:1,title:'Second',quote:'two',note:'remember'}]}],history:[]});
  assert.equal(b.books[0].bookmarks[0].title,'Second');assert.equal(b.books[0].bookmarks[0].note,'remember');
 });
+test('book backup validates and preserves chapter navigation',()=>{
+ const b=validateBackup({format:'focus-backup',version:1,books:[{id:'a',title:'A',text:'one two three',chapters:[{pos:0,title:'Start'},{pos:2,title:'End'},{pos:3,title:'Outside'},{pos:-1,title:'Negative'}]}],history:[]});
+ assert.deepEqual(b.books[0].chapters.map(x=>[x.title,x.pos]),[['Start',0],['End',2]]);
+});
