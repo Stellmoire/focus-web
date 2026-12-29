@@ -1,12 +1,15 @@
+import {validateFullExchange} from './full-exchange.js';
 import {validateReadingExchange} from './reading-exchange.js';
 import {validateBookExchange} from './book-ledger.js';
-import {backupJson,WEB_BACKUP_LIMIT} from './storage.js';
+import {backupJson,WEB_BACKUP_LIMIT,validateFullBackupEnvelope} from './backup-limits.js';
+export {validateFullBackupEnvelope} from './backup-limits.js';
 const encoder=new TextEncoder();
-const MAGIC=encoder.encode('FOCUSENC'),SYNC_MAGIC=encoder.encode('FOCUSSY1'),READING_MAGIC=encoder.encode('FOCUSSY2');
+const MAGIC=encoder.encode('FOCUSENC'),SYNC_MAGIC=encoder.encode('FOCUSSY1'),READING_MAGIC=encoder.encode('FOCUSSY2'),FULL_MAGIC=encoder.encode('FOCUSSY3');
 export const HEADER_SIZE=48,TAG_SIZE=16,ITERATIONS=600000;
 export const ENCRYPTED_LIMIT=HEADER_SIZE+WEB_BACKUP_LIMIT+TAG_SIZE;
 const SYNC_LIMIT=24*1024*1024+1024*1024;
-export const ENCRYPTED_SYNC_LIMIT=HEADER_SIZE+SYNC_LIMIT+TAG_SIZE;
+const FULL_SYNC_LIMIT=49*1024*1024;
+export const ENCRYPTED_SYNC_LIMIT=HEADER_SIZE+FULL_SYNC_LIMIT+TAG_SIZE;
 const check=(condition,message)=>{if(!condition)throw Error(message)};
 function cryptoApi(){check(globalThis.crypto?.subtle&&globalThis.crypto?.getRandomValues,'Шифрование требует защищённого контекста HTTPS и Web Crypto.');return globalThis.crypto}
 function passwordBytes(password){
@@ -15,13 +18,6 @@ function passwordBytes(password){
  check(!/[\uD800-\uDFFF]/u.test(password),'Пароль содержит некорректный символ Unicode.');
  const bytes=encoder.encode(password);
  check(bytes.length<=1024,'Пароль слишком длинный.');return bytes;
-}
-export function validateFullBackupEnvelope(value){
- check(value?.format==='focus-web-backup'&&value.version===1&&value.library?.format==='focus-backup'&&value.library.version===1,'Нужна полная копия FOCUS Web v1.');
- check(Array.isArray(value.library.books)&&Array.isArray(value.library.history)&&Array.isArray(value.tasks)&&Array.isArray(value.results)&&value.drafts&&typeof value.drafts==='object'&&!Array.isArray(value.drafts),'Некорректная структура копии.');
- backupJson(value.library);
- backupJson({tasks:value.tasks,drafts:value.drafts,results:value.results,coachMeta:value.coachMeta,packageMap:value.packageMap});
- return backupJson(value,WEB_BACKUP_LIMIT);
 }
 function inputBytes(input){
  check(input instanceof ArrayBuffer||input instanceof Uint8Array,'Некорректный файл.');
@@ -81,9 +77,12 @@ export const encryptReadingExchange=async(value,password)=>encryptEnvelope(backu
 export const decryptReadingExchange=async(input,password)=>decryptEnvelope(input,password,READING_MAGIC,SYNC_LIMIT,validateReadingExchange);
 export function parseAnySyncHeader(input){
  const b=inputBytes(input);
- return READING_MAGIC.every((n,i)=>n===b[i])?parseReadingHeader(input):parseSyncHeader(input);
+ return FULL_MAGIC.every((n,i)=>n===b[i])?parseEnvelope(input,FULL_MAGIC,FULL_SYNC_LIMIT):READING_MAGIC.every((n,i)=>n===b[i])?parseReadingHeader(input):parseSyncHeader(input);
 }
 export function decryptAnySync(input,password){
  const b=inputBytes(input);
- return READING_MAGIC.every((n,i)=>n===b[i])?decryptReadingExchange(input,password):decryptBookExchange(input,password);
+ return FULL_MAGIC.every((n,i)=>n===b[i])?decryptFullExchange(input,password):READING_MAGIC.every((n,i)=>n===b[i])?decryptReadingExchange(input,password):decryptBookExchange(input,password);
 }
+
+export const encryptFullExchange=async(value,password)=>encryptEnvelope(backupJson(validateFullExchange(value),FULL_SYNC_LIMIT),password,FULL_MAGIC);
+export const decryptFullExchange=async(input,password)=>decryptEnvelope(input,password,FULL_MAGIC,FULL_SYNC_LIMIT,validateFullExchange);
