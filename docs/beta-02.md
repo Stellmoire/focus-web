@@ -1,0 +1,3 @@
+# Issue #13 — Beta 02 encrypted portable backups
+2026-12-29. Baseline 093e43fbe64f88415551e07e8600c21858290c09.
+Explicit full Web backup encryption via native WebCrypto, AES-256-GCM and PBKDF2-HMAC-SHA256 (600000 iterations, random 16-byte salt, 12-byte nonce, 128-bit tag). Strict version/length/algorithm validation before KDF; full header authenticated. No network, stored passwords, plaintext temporary downloads, or backend. Existing restore confirmation and revision fencing preserved. Native Android cannot open this format yet. Synthetic independent Node crypto vectors, browser offline import/export, wrong password and tamper rejection. See encrypted-backup-format.md.
