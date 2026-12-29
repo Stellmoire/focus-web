@@ -43,3 +43,7 @@ The same loopback wire API uses a SQLite adapter with explicit private-file init
 ## Beta 05c: isolated device-management console
 
 Explicit test-only same-origin console for manual owner credential login, one-use invitation creation/redemption, masked enrollment receipt, authenticated status, device listing/revocation and disconnect. Credentials remain in session memory and clear on navigation/reload. The status route carries no snapshot body. No automatic request to snapshot, upload, storage of browser credentials, or public PWA integration. Two isolated Chromium profiles exercise actual HTTP enrollment/replay/revocation and verify empty browser storage and no external requests. Production integration remains a separate gated task.
+
+## Beta 05d: reviewed synchronization cycle
+
+Source-only coordinator with single-use prepare/apply ticket, exact local and remote review fencing, FOCUSSY3 validation, transactional IndexedDB local adapter and remote revision CAS. Local merge precedes remote publication; there is deliberately no distributed atomicity claim. Equal snapshots avoid upload. Lost/invalid write receipt blocks further publication until digest-checked readback; not-observed or advanced-unknown outcomes need a new review, not blind retry. Local edits during upload remain unsynchronized. Tests cover two actual loopback HTTP clients and synthetic local state, plus the real IndexedDB adapter in Chromium with a synthetic remote. In-memory pin/pending intent only, no automatic background requests or deployment.
