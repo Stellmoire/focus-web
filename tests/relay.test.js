@@ -125,3 +125,17 @@ test('console is explicit opt-in; status is authenticated and same-origin policy
   res=await fetch(on.url+'/console/store.js');assert.equal(res.status,404);await res.arrayBuffer();
  }finally{await off.close();await on.close()}
 });
+
+test('actual FOCUS network UI is opt-in and test assets are bounded',async()=>{
+ const off=await startReferenceRelay(),on=await startReferenceRelay({focusUI:true});
+ try{
+  let res=await fetch(off.url+'/focus-web/');assert.equal(res.status,404);await res.arrayBuffer();
+  res=await fetch(on.url+'/focus-web/');assert.equal(res.status,200);assert.match(await res.text(),/TEST \/ β06b/);
+  res=await fetch(on.url+'/focus-web/app.js');assert.equal(res.status,200);const js=await res.text();assert.match(js,/openNetworkTestDialog/);assert.doesNotMatch(js,/navigator\.serviceWorker\.register/);
+  for(const name of ['sw.js','relay/store.js','relay/focus-test-hook.js','package.json']){
+   res=await fetch(on.url+'/focus-web/'+name);assert.equal(res.status,404);await res.arrayBuffer();
+  }
+  assert.equal((await relayClient(on.url,on.owner.token).status()).role,'owner');
+  res=await fetch(on.url+'/focus-web/',{headers:{origin:'https://example.test'}});assert.equal(res.status,403);await res.arrayBuffer();
+ }finally{await off.close();await on.close()}
+});
