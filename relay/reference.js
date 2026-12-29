@@ -1,9 +1,12 @@
 // Single-vault, loopback-only reference. Not a deployable service.
 import {createServer} from 'node:http';
+import {readFileSync} from 'node:fs';
 import {MAX_SNAPSHOT,validateCiphertext,etag} from './contract.js';
 import {openRelayStore,fail} from './store.js';
 const error=(status,code)=>Object.assign(Error(code),{status,code});
-export async function startReferenceRelay({now=Date.now,file=null,initialize=false}={}){
+export async function startReferenceRelay({now=Date.now,file=null,initialize=false,consoleUI=false}={}){
+ if(typeof consoleUI!=='boolean')throw Error('Invalid console option');
+ const assets=consoleUI?new Map([['/console/',['index.html','text/html; charset=utf-8']],['/console/app.js',['app.js','text/javascript; charset=utf-8']],['/console/style.css',['style.css','text/css; charset=utf-8']]].map(([path,[name,type]])=>[path,{type,bytes:readFileSync(new URL('./console/'+name,import.meta.url))}])):new Map();
  const store=openRelayStore({file,initialize,now});let uploads=0;
  const token=req=>/^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization??'')?.[1];
  const noBody=req=>fail(!req.headers['transfer-encoding']&&(req.headers['content-length']===undefined||req.headers['content-length']==='0'),400,'unexpected_body');
@@ -22,8 +25,18 @@ export async function startReferenceRelay({now=Date.now,file=null,initialize=fal
   res.setHeader('cache-control','no-store');res.setHeader('x-content-type-options','nosniff');res.setHeader('connection','close');
   try{
    // No browser CORS, proxies or non-loopback hosts in this reference.
-   fail(req.headers.host==='127.0.0.1:'+server.address().port&&!req.headers.origin,403,'loopback_only');
+   const host='127.0.0.1:'+server.address().port;
+   fail(req.headers.host===host&&(!req.headers.origin||consoleUI&&req.headers.origin==='http://'+host),403,'loopback_only');
+   if(consoleUI)fail(!req.headers['sec-fetch-site']||['same-origin','none'].includes(req.headers['sec-fetch-site']),403,'cross_origin');
+   res.setHeader('content-security-policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+   res.setHeader('referrer-policy','no-referrer');res.setHeader('x-frame-options','DENY');
    const method=req.method,path=req.url;
+   if(method==='GET'&&assets.has(path)){
+    noBody(req);const {type,bytes}=assets.get(path);res.writeHead(200,{'content-type':type,'content-length':bytes.length});return res.end(bytes);
+   }
+   if(method==='GET'&&path==='/v1/status'){
+    noBody(req);return json(res,200,store.status(token(req)));
+   }
    if(method==='POST'&&path==='/v1/invites'){
     noBody(req);return json(res,201,store.invite(token(req)));
    }

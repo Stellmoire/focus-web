@@ -39,3 +39,7 @@ A loopback-only in-memory HTTP reference with opaque FOCUSSY3 ciphertext, owner-
 ## Beta 05b: durable single-vault relay prototype
 
 The same loopback wire API uses a SQLite adapter with explicit private-file initialization vs reopen, version/application identity, opaque ciphertext and digest, stable epoch/revision, hashed credentials and invitations. BEGIN IMMEDIATE serializes authorization, invitation redemption, revocation and CAS across processes; FULL synchronous DELETE journal on file storage. No blind recreation, raw token persistence or automatic retries. Tested restart, independent processes, acknowledged commit after SIGKILL, corruption refusal and stale database pin detection. This is source-only; persistent browser pins, production-qualified backup/recovery, owner/key lifecycle, HTTPS, storage selection and independent review remain open. No PWA changes or deployment.
+
+## Beta 05c: isolated device-management console
+
+Explicit test-only same-origin console for manual owner credential login, one-use invitation creation/redemption, masked enrollment receipt, authenticated status, device listing/revocation and disconnect. Credentials remain in session memory and clear on navigation/reload. The status route carries no snapshot body. No automatic request to snapshot, upload, storage of browser credentials, or public PWA integration. Two isolated Chromium profiles exercise actual HTTP enrollment/replay/revocation and verify empty browser storage and no external requests. Production integration remains a separate gated task.

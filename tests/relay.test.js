@@ -108,3 +108,20 @@ test('client rejects dishonest digest receipt and never follows a redirect',asyn
   redirect=true;await assert.rejects(c.read());assert.equal(followed,false);
  }finally{s.closeAllConnections();await new Promise(resolve=>s.close(resolve))}
 });
+
+test('console is explicit opt-in; status is authenticated and same-origin policy is bounded',async()=>{
+ const off=await startReferenceRelay(),on=await startReferenceRelay({consoleUI:true});
+ try{
+  let res=await fetch(off.url+'/console/');assert.equal(res.status,404);await res.arrayBuffer();
+  res=await fetch(on.url+'/console/');assert.equal(res.status,200);assert.match(res.headers.get('content-security-policy'),/connect-src 'self'/);assert.equal(res.headers.get('cache-control'),'no-store');assert.equal(res.headers.get('x-frame-options'),'DENY');assert.match(await res.text(),/Подключение устройств/);
+  const auth={authorization:'Bearer '+on.owner.token};
+  res=await fetch(on.url+'/v1/status');assert.equal(res.status,401);await res.arrayBuffer();
+  res=await fetch(on.url+'/v1/status',{headers:auth});assert.equal(res.status,200);const data=await res.json();assert.equal(data.deviceId,on.owner.deviceId);assert.equal(data.role,'owner');assert.equal(data.revision,0);assert.deepEqual(Object.keys(data).sort(),['deviceId','epoch','revision','role']);
+  for(const headers of [{...auth,origin:'https://example.test'},{...auth,'sec-fetch-site':'same-site'},{...auth,origin:'null'}]){
+   res=await fetch(on.url+'/v1/status',{headers});assert.equal(res.status,403);await res.arrayBuffer();
+  }
+  res=await fetch(on.url+'/v1/invites',{method:'POST',headers:{...auth,origin:on.url,'sec-fetch-site':'same-origin'}});assert.equal(res.status,201);await res.arrayBuffer();
+  res=await fetch(off.url+'/v1/invites',{method:'POST',headers:{authorization:'Bearer '+off.owner.token,origin:off.url}});assert.equal(res.status,403);await res.arrayBuffer();
+  res=await fetch(on.url+'/console/store.js');assert.equal(res.status,404);await res.arrayBuffer();
+ }finally{await off.close();await on.close()}
+});
