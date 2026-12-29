@@ -3,15 +3,20 @@ const size=x=>new TextEncoder().encode(x).length;
 const assert=(x,m)=>{if(!x)throw Error(m)};
 const str=(v,max,empty=false)=>typeof v==='string'&&v.length<=max&&(empty||v.trim().length>0);
 const int=(v,min,max)=>Number.isInteger(v)&&v>=min&&v<=max;
-export function scan(source){
- const offsets=[];let pending=-1,i=0;
+function walkWords(source,emit){
+ let pending=-1,i=0,count=0;
  while(i<source.length){
   let c=String.fromCodePoint(source.codePointAt(i));if(space.test(c)){i+=c.length;continue}
   const start=i;let has=false;
   while(i<source.length){c=String.fromCodePoint(source.codePointAt(i));if(space.test(c))break;has||=alnum.test(c);i+=c.length}
-  if(has){offsets.push([pending<0?start:pending,i]);pending=-1}
+  if(has){count++;if(emit)emit(pending<0?start:pending,i);pending=-1}
   else if(i-start===1&&'—–-'.includes(source[start]))pending=start;
  }
+ return count;
+}
+export function countWords(source){return walkWords(source)}
+export function scan(source){
+ const offsets=[];walkWords(source,(start,end)=>offsets.push([start,end]));
  return offsets.map(([start,end],k)=>{
   const text=source.slice(start,end),letters=[];let j=0;
   for(const c of text){if(alnum.test(c))letters.push(j);j+=c.length}
@@ -81,7 +86,7 @@ export function validateBackup(b){
  const ids=new Set();
  const books=b.books.map(x=>{
   assert(x&&str(x.title,500)&&str(x.text,5*1024*1024)&&size(x.text)<=5*1024*1024&&!x.text.includes('\0'),'Некорректная книга');
-  const words=scan(x.text).length;assert(words>0,'Пустая книга');const id=str(x.id,200)&&!ids.has(x.id)?x.id:uuid();ids.add(id);
+  const words=countWords(x.text);assert(words>0,'Пустая книга');const id=str(x.id,200)&&!ids.has(x.id)?x.id:uuid();ids.add(id);
   return {...x,id,words,pos:Math.max(0,Math.min(words,Number.isInteger(x.pos)?x.pos:0)),mode:['Focus','Immersion','Hybrid','Study'].includes(x.mode)?x.mode:'Immersion',notes:str(x.notes??'',200000,true)?x.notes??'':'',chapters:Array.isArray(x.chapters)?x.chapters.filter(y=>y&&int(y.pos,0,words-1)&&str(y.title,500)).slice(0,2000).map(y=>({pos:y.pos,title:y.title,quote:typeof y.quote==='string'?y.quote.slice(0,1000):'',note:typeof y.note==='string'?y.note.slice(0,1000):''})):[],bookmarks:Array.isArray(x.bookmarks)?x.bookmarks.filter(y=>y&&int(y.pos,0,words)&&str(y.title??y.label??'',500,true)).slice(0,1000).map(y=>({...y,title:y.title??y.label??'',label:y.title??y.label??'',quote:typeof y.quote==='string'?y.quote.slice(0,1000):'',note:typeof y.note==='string'?y.note.slice(0,1000):''})):[]};
  });
  const sessionIds=new Set();

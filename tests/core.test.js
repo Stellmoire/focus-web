@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scan, duration, pageEnd, previousSentence, validateTask, makeResult, validateBackup, delayedTask } from '../core.js';
+import { scan, countWords, duration, pageEnd, previousSentence, validateTask, makeResult, validateBackup, delayedTask } from '../core.js';
 const task={format:'focus-lab',version:1,id:'atlas-lit-test',title:'Книга · I',text:'Привет, мир!',recallPolicy:'none',reading:{mode:'Focus',wpm:250,autoBreaks:false},questions:[{id:'q1',type:'open',prompt:'Почему?'}]};
 test('scanner retains UTF-16 offsets, punctuation, paragraph and pivot',()=>{
  const w=scan('— Привет, мир!\r\n\r\nДалее. ...');
@@ -41,4 +41,16 @@ test('Android bookmark metadata retained through library import',()=>{
 test('book backup validates and preserves chapter navigation',()=>{
  const b=validateBackup({format:'focus-backup',version:1,books:[{id:'a',title:'A',text:'one two three',chapters:[{pos:0,title:'Start'},{pos:2,title:'End'},{pos:3,title:'Outside'},{pos:-1,title:'Negative'}]}],history:[]});
  assert.deepEqual(b.books[0].chapters.map(x=>[x.title,x.pos]),[['Start',0],['End',2]]);
+});
+
+test('allocation-light count matches reader scanner for multilingual punctuation and whitespace',()=>{
+ const fixtures=[['',0],['... — -',0],['— Привет, мир!\r\n\r\nДалее. ...',3],['a—b c-d',2],['中文 日本語 ١٢٣',3],['😀 🐈\u2029𝟙 — 𐐀',2],['a\u001cb\u001dc\u001ed\u001fe\u00a0f\u202fg',7],['a\u200bb c\u0301',2]];
+ for(const [text,n] of fixtures){assert.equal(countWords(text),n);assert.equal(countWords(text),scan(text).length)}
+ // Deterministic generated cases exercise Unicode boundaries, standalone dash attachment, and offsets.
+ let seed=23;const symbols=['a','Б','9','𐐀','𝟙','中','🙂','\u0301','—','-','.',',',' ','\r','\n','\u2029','\u001c','\u00a0','\u200b','\ud800'];
+ for(let i=0;i<500;i++){
+  let text='';for(let j=0;j<90;j++){seed=(Math.imul(seed,1664525)+1013904223)>>>0;text+=symbols[seed%symbols.length]}
+  assert.equal(countWords(text),scan(text).length);
+ }
+ assert.equal(countWords('word '.repeat(200000)),200000);
 });

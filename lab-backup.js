@@ -1,4 +1,4 @@
-import {scan,validateTask,uuid} from './core.js';
+import {countWords,validateTask,uuid} from './core.js';
 import {cleanMeta} from './coach.js';
 const LIMIT=24*1024*1024,DAY=86400000;
 const encoder=new TextEncoder();
@@ -76,7 +76,7 @@ function decodeDraft(t,fields){
  check(typeof raw==='string','Черновик без основной записи');
  let d;try{d=JSON.parse(raw)}catch{throw Error('Повреждён черновик')}
  check(isObject(d)&&isUuid(d.attemptId)&&int(d.startedAt,1,Number.MAX_SAFE_INTEGER),'Устаревший черновик без стабильного ID');
- const n=scan(t.text).length,base={attemptId:d.attemptId,startedAt:d.startedAt,phase:d.phase,position:0,answers:[],reading:{}};
+ const n=countWords(t.text),base={attemptId:d.attemptId,startedAt:d.startedAt,phase:d.phase,position:0,answers:[],reading:{}};
  if(d.phase==='reading'){
   check(n>0&&int(d.position,0,n)&&int(d.wpm,200,550)&&d.wpm%25===0,'Некорректная позиция или темп');
   const max=d.maxPosition??d.position,active=d.active??0,wall=d.wall??0;
@@ -106,7 +106,7 @@ function encodeDraft(t,d){
  const out={};
  check(isObject(d)&&isUuid(d.attemptId)&&int(d.startedAt,1,Number.MAX_SAFE_INTEGER),'Некорректный ID черновика');
  if(d.phase==='reading'){
-  const c=d.checkpoint??{},n=scan(t.text).length;
+  const c=d.checkpoint??{},n=countWords(t.text);
   const a={...c,phase:'reading',attemptId:d.attemptId,startedAt:d.startedAt,position:d.position,maxPosition:c.max??d.position,wpm:d.wpm??t.reading.wpm,font:d.readerFont??19,autoRest:d.readerRest??t.reading.autoBreaks,active:c.active??0,wall:c.wall??0,breakAt:c.breakAt??120000,pauses:c.pauses??0,rewinds:c.rewinds??0,rests:c.rests??0,speedChanged:c.speedChanged??false};
   delete a.max;check(int(d.position,0,n),'Некорректная позиция');out['lab-draft']=JSON.stringify(a);
  }else{
@@ -198,7 +198,7 @@ export function exportLabBackup(local){
 }
 
 export function validateWebDraft(t,d){
- check(isObject(d)&&['reading','questions'].includes(d.phase)&&Array.isArray(d.answers)&&int(d.position,0,scan(t.text).length)&&isObject(d.reading),'Некорректный черновик Web');
+ check(isObject(d)&&['reading','questions'].includes(d.phase)&&Array.isArray(d.answers)&&int(d.position,0,countWords(t.text))&&isObject(d.reading),'Некорректный черновик Web');
  if(d.phase==='reading')check(!d.answers.length&&!d.current,'Ответы в черновике чтения');
  else{
   check(d.answers.length<=t.questions.length,'Некорректный индекс');
