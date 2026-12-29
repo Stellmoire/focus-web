@@ -79,3 +79,43 @@ test('concurrent local edit during publication is not reported as synchronized',
  assert.equal(result.status,'published-local-changed');assert.equal(result.requiresReview,true);assert.equal((await local.read()).value.books[0].notes,'edited during upload');
  assert.equal((await decryptFullExchange((await a.read()).bytes,password)).reading.books.records[0].value.notes,'');
 }));
+
+import {emptyReceipt,nextReceipt} from '../relay/receipt-journal.js';
+function memoryJournal(binding){
+ let value=emptyReceipt(binding),tail=Promise.resolve(),failure=null;
+ return {
+  binding,read:async()=>structuredClone(value),
+  exclusive:fn=>{const task=tail.then(fn);tail=task.catch(()=>{});return task},
+  commit:async(expected,pin,pending)=>{
+   assert.deepEqual(expected,value);
+   if(failure?.(pin,pending)){failure=null;throw Error('simulated receipt persistence failure')}
+   value=nextReceipt(value,binding,pin,pending);return structuredClone(value);
+  },
+  fail:fn=>{failure=fn}
+ };
+}
+test('durable intent precedes PUT; lost response recovered by a new coordinator without retry',async()=>withRelay(async(a)=>{
+ const local=adapter(1,[book]),epoch=(await a.read()).pin.epoch,journal=memoryJournal({deviceId:id(1),epoch});let writes=0;
+ const remote={read:p=>a.read(p),write:async(p,bytes)=>{writes++;assert.ok((await journal.read()).pending);await a.write(p,bytes);throw Error('lost response')}};
+ const first=createSyncCycle({local,remote,journal});
+ assert.equal((await accept(first,await first.prepare(password))).status,'uncertain');
+ const next=createSyncCycle({local,remote,journal});assert.ok((await next.restore()).pending);
+ await assert.rejects(next.prepare(password),/Resolve uncertain/);
+ assert.equal((await next.recover(password)).status,'observed-commit');
+ assert.equal((await accept(next,await next.prepare(password))).status,'unchanged');assert.equal(writes,1);
+}));
+test('journal persistence failure prevents PUT; failed final receipt leaves recoverable intent',async()=>withRelay(async(a)=>{
+ const local=adapter(1,[book]),journal=memoryJournal({deviceId:id(1),epoch:(await a.read()).pin.epoch});let writes=0;
+ const remote={read:p=>a.read(p),write:async(p,bytes)=>{writes++;return a.write(p,bytes)}};
+ const A=createSyncCycle({local,remote,journal}),p=await A.prepare(password);
+ journal.fail((pin,pending)=>!!pending);
+ await assert.rejects(accept(A,p),/persistence failure/);assert.equal(writes,0);assert.equal((await journal.read()).pending,null);
+ const p2=await A.prepare(password);journal.fail((pin,pending)=>pin.revision===1&&!pending);
+ assert.equal((await accept(A,p2)).status,'uncertain');assert.equal(writes,1);assert.ok((await journal.read()).pending);
+ const B=createSyncCycle({local,remote,journal});assert.equal((await B.recover(password)).status,'observed-commit');assert.equal(writes,1);
+}));
+test('another instance invalidates reviewed generation even with unchanged remote revision',async()=>withRelay(async(a)=>{
+ const local=adapter(1,[book]),journal=memoryJournal({deviceId:id(1),epoch:(await a.read()).pin.epoch});
+ const A=createSyncCycle({local,remote:a,journal}),B=createSyncCycle({local,remote:a,journal}),p=await A.prepare(password);
+ await B.prepare(password);await assert.rejects(accept(A,p),/Receipt review is stale/);assert.equal((await a.read()).pin.revision,0);
+}));
