@@ -74,7 +74,7 @@ export function makeResult(t,answers,reading,meta){
 }
 export function delayedTask(t,r){
  if((t.recallPolicy??'standard')!=='standard'||!t.text?.trim()||t.parentResultId)return null;
- return validateTask({format:'focus-lab',version:1,id:'recall-'+r.resultId,title:('Повторение · '+t.title).slice(0,200),text:'',recallPolicy:'none',parentResultId:r.resultId,dueAt:r.completedAt+86400000,questions:t.delayedQuestions??['Что происходило в тексте?','Какие детали и связи запомнились?','Какова основная мысль?'].map((prompt,i)=>({id:'r'+i,type:'open',prompt}))});
+ return validateTask({format:'focus-lab',version:1,id:'recall-'+r.resultId,title:('Повторение · '+t.title).slice(0,200),text:'',genre:['fiction','study','other'].includes(r.genre)?r.genre:'other',recallPolicy:'none',parentResultId:r.resultId,dueAt:r.completedAt+86400000,questions:t.delayedQuestions??['Что происходило в тексте?','Какие детали и связи запомнились?','Какова основная мысль?'].map((prompt,i)=>({id:'r'+i,type:'open',prompt}))});
 }
 export function validateBackup(b){
  assert(b?.format==='focus-backup'&&b.version===1&&size(JSON.stringify(b))<=24*1024*1024&&Array.isArray(b.books)&&b.books.length<=1000&&Array.isArray(b.history)&&b.history.length<=500,'Некорректная резервная копия');

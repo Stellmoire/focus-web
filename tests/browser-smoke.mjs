@@ -46,6 +46,33 @@ let browser;try{
  const pdf=path.join(dir,'sample.pdf');await fs.writeFile(pdf,pdfFixture(['First page','','Third page']));
  await upload(pdf,'Test PDF');await contains('Test Author');await bookClick('Test PDF','Подробнее');await modalContains('без текста: 1');await modalContains('Страница 3');await click('Страница 3','#modal');await page.waitForFunction(()=>document.querySelector('#page')?.textContent.startsWith('Third page'));await click('← Выйти');await page.waitForSelector('main input[type=file]');await contains('Test PDF');console.log('PASS offline PDF import, metadata, skipped pages confirmation and page navigation');
  await page.reload({waitUntil:'domcontentloaded'});await contains('Test PDF');await bookClick('Test PDF','Подробнее');await modalContains('Страница 3');await click('Закрыть','#modal');console.log('PASS PDF pages persisted after reload');
+ // Synthetic imported reports with complete comparable reading metrics.
+ await click('Reading Lab','header');await contains('Архив результатов');await click('Reading Coach');await contains('Сбор данных');
+ const stamp=Date.now()-1000000,coachRows=Array.from({length:3},(_,i)=>({format:'focus-lab-result',version:1,resultId:'12345678-1234-4234-8234-'+String(i+1).padStart(12,'0'),taskId:'coach-'+i,title:'Coach text '+(i+1),genre:'fiction',startedAt:stamp+i,completedAt:stamp+i+30000,reading:{mode:'Focus',initialWpm:300,finalWpm:300,actualWpm:300,speedChanged:false,words:100,totalWords:100,active:20000,wall:21000},score:{total:10,correct:9,withoutGuess:9,memoryTotal:5,memoryCorrect:4,understandingTotal:5,understandingCorrect:5},answers:Array.from({length:10},(_,j)=>({prompt:'Question '+j,answer:'Answer',type:'choice',correct:j!==0,correctAnswer:'Answer'}))}));
+ await click('← Reading Lab');await contains('Архив результатов');
+ const history=path.join(dir,'coach-history.json');await fs.writeFile(history,JSON.stringify({format:'focus-lab-history',version:1,results:coachRows}));
+ await page.waitForFunction(()=>document.querySelectorAll('main input[type=file]').length>=2);
+ await (await page.$$('main input[type=file]'))[1].uploadFile(history);
+ await contains('Coach text 3');await click('Reading Coach');await contains('Не хватает оценок комфорта и усталости');
+ assert.equal(await page.evaluate(()=>[...document.querySelectorAll('main button')].some(x=>x.textContent.startsWith('Применить '))),false);
+ for(const r of coachRows){
+  await bookClick(r.title,'Отчёт и самооценка');await contains('Самооценка чтения');
+  await page.evaluate(()=>document.querySelector('#status').textContent='');await page.select('#coach-comfort','4');await page.select('#coach-fatigue','1');await click('Сохранить самооценку');
+  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Самооценка сохранена'));
+  await click('Reading Coach');await contains('Сопоставимые результаты');
+ }
+ await contains('Пробный шаг +25');await contains('300 → 325 слов/мин');await contains('Текущий профиль: 400 слов/мин');
+ await click('Применить 325 слов/мин');await contains('Текущий профиль: 325 слов/мин');
+ await page.reload({waitUntil:'domcontentloaded'});await contains('Текущий профиль: 325 слов/мин');await contains('Пробный шаг +25');
+ console.log('PASS offline coach, missing rating hold, explicit +25 trial and persistence');
+ await click('Сервис','header');await contains('Резервная копия');await click('Полная копия Web');
+ const backup=path.join(dir,'FOCUS-web-backup.json');
+ for(let i=0;i<50;i++){if(await fs.stat(backup).then(()=>true).catch(()=>false))break;await new Promise(r=>setTimeout(r,100))}
+ const backupData=JSON.parse(await fs.readFile(backup,'utf8'));assert.equal(Object.keys(backupData.coachMeta).length,3);assert.equal(backupData.profiles.fiction.wpm,325);
+ await (await page.waitForSelector('main input[type=file]')).uploadFile(backup);
+ await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Копия восстановлена'));
+ await click('Reading Lab','header');await click('Reading Coach');await contains('Текущий профиль: 325 слов/мин');await contains('Пробный шаг +25');console.log('PASS full Web backup restores coach ratings and profile');
+ await click('Библиотека','header');await contains('Test PDF');
  await page.setViewport({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);console.log('PASS mobile viewport overflow');assert.deepEqual(unexpectedRequests,[]);assert.deepEqual(errors,[]);console.log('PASS browser errors 0 and external HTTP requests 0');
  // A hostile archive is rejected at the file picker, with no partial book insertion.
  const invalid=path.join(dir,'malicious.epub');await fs.writeFile(invalid,zip([['../escape','x']]));
