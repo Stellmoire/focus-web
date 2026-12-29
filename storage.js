@@ -1,4 +1,4 @@
-import {validateBookLedger,createBookLedger,advanceBookLedger} from './book-ledger.js';
+import {validateBookLedger,createBookLedger,advanceBookLedger,planBookExchange} from './book-ledger.js';
 export class RevisionConflict extends Error {
  constructor(){super('Данные уже изменены другой вкладкой. Сохрани отдельную копию и обнови страницу.');this.name='RevisionConflict'}
 }
@@ -43,15 +43,23 @@ export function writeSnapshot(db,value,expected,options={}){
    const r=req.result??0;
    if(!validRevision(r)||r!==expected){abort(new RevisionConflict());return}
    try{
-    if(ledger.result===undefined&&!options.enableBookLedger){commit();return}
+    if(ledger.result===undefined&&!options.enableBookLedger){if(options.bookExchange)throw Error('Сначала включи журнал версий');commit();return}
     const previous=store.get('main');
     previous.onsuccess=()=>{
      try{
       if(ledger.result!==undefined){
        if(options.enableBookLedger)throw Error('Журнал версий уже включён');
-       commit(advanceBookLedger(ledger.result,previous.result?.books,value.books,expected,options));
+       if(options.bookExchange){
+        if(options.replaceLibrary||options.deleteBookId!==undefined)throw Error('Несовместимые операции');
+        const {incoming,choices}=options.bookExchange;
+        const result=planBookExchange(ledger.result,previous.result?.books,expected,incoming).resolve(choices);
+        const {books:oldBooks,...oldRest}=previous.result,{books:newBooks,...newRest}=value;
+        if(JSON.stringify(oldRest)!==JSON.stringify(newRest)||JSON.stringify(result.books)!==JSON.stringify(newBooks))throw Error('План обмена не соответствует записи');
+        commit(result.ledger);
+       }else commit(advanceBookLedger(ledger.result,previous.result?.books,value.books,expected,options));
       }else{
        // Enrollment is not an implicit edit or replacement of the library.
+       if(options.bookExchange)throw Error('Несовместимые операции');
        const oldBooks=previous.result?.books??[];
        if(JSON.stringify(oldBooks)!==JSON.stringify(value.books))throw Error('Сначала сохрани библиотеку');
        commit(createBookLedger(value.books,expected+1,options.deviceId));
