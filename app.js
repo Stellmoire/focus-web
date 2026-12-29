@@ -1,6 +1,7 @@
+import {projectReadingExchange,planReadingExchange} from './reading-exchange.js';
 import {projectBookRecords,planBookExchange} from './book-ledger.js';
 import {planMerge} from './portable-merge.js';
-import {encryptBackup,decryptBackup,parseHeader,ENCRYPTED_LIMIT,encryptBookExchange,decryptBookExchange,parseSyncHeader,ENCRYPTED_SYNC_LIMIT} from './encrypted-backup.js';
+import {encryptBackup,decryptBackup,parseHeader,ENCRYPTED_LIMIT,encryptReadingExchange,decryptAnySync,parseAnySyncHeader,ENCRYPTED_SYNC_LIMIT} from './encrypted-backup.js';
 import {scan,duration,pageEnd,previousSentence,validateTask,makeResult,validateBackup,delayedTask,uuid} from './core.js';
 import {importEpub,importDocx,parseXml,MAX_SOURCE} from './book-import.js';
 import {importPdf} from './pdf-import.js';
@@ -301,7 +302,9 @@ async function committedBookLedger(){
 async function bookExchangePreview(incoming,guard){
  const current=await committedBookLedger();
  if(!guard())throw Error('Обмен отменён.');
- const baseRevision=current.revision,baseGeneration=writeGeneration,plan=planBookExchange(current.bookLedger,current.value.books,baseRevision,incoming);
+ const reading=incoming.format==='focus-reading-exchange';
+ const baseRevision=current.revision,baseGeneration=writeGeneration,plan=reading?planReadingExchange(current.bookLedger,current.value.books,current.value.history,baseRevision,incoming):planBookExchange(current.bookLedger,current.value.books,baseRevision,incoming);
+ const addedSessions=plan.addedSessions??[];
  const controls=[],message=h('p',{id:'book-exchange-message',role:'status','aria-live':'polite',class:'muted'});
  const titles={add:'Добавление',update:'Изменение',delete:'Удаление',restore:'Восстановление',marker:'Отметка удаления'};
  const describe=r=>r.deleted?'Удалена · '+r.id:JSON.stringify(Object.fromEntries(Object.entries(r.value).filter(([k])=>k!=='text'&&k!=='cover')),null,2);
@@ -314,9 +317,9 @@ async function bookExchangePreview(incoming,guard){
    await flush();
    if(!modal.open||!mc.contains(apply)||screen!=='settings'||readOnly||updating||dirty||revision!==baseRevision||writeGeneration!==baseGeneration)throw Error('Локальные данные изменились. Открой файл заново.');
    const choices=controls.map(({id,sel})=>({kind:'book',id,choice:sel.value})),result=plan.resolve(choices);
-   if(!confirm('Применить показанные изменения и выбранные версии? Удаления будут сохранены в журнале. Другие данные не меняются.')){message.textContent='Обмен отменён.';return}
-   const previous=state;state={...state,books:result.books};
-   try{await save({bookExchange:{incoming,choices}})}catch(e){state=previous;throw e}
+   if(!confirm('Применить показанные изменения и выбранные версии? Удаления будут сохранены в журнале. Новые сеансы будут добавлены без удаления истории. Другие данные не меняются.')){message.textContent='Обмен отменён.';return}
+   const previous=state;state={...state,books:result.books,...(reading?{history:result.history}:{})};
+   try{await save(reading?{readingExchange:{incoming,choices}}:{bookExchange:{incoming,choices}})}catch(e){state=previous;throw e}
    modal.close();render();notice('Версии книг объединены');
   }catch(e){message.textContent=e?.message||'Обмен не выполнен.'}
   finally{modal.removeEventListener('cancel',cancel);close.disabled=false;apply.disabled=controls.some(c=>!c.sel.value)}
@@ -329,12 +332,12 @@ async function bookExchangePreview(incoming,guard){
   return card(h('h3',{},label(c.local.deleted?c.incoming:c.local)),details('Локальная версия',c.local),details('Версия из файла',c.incoming),field('Какую версию сохранить?',sel));
  });
  const changes=plan.changes.map(c=>card(h('h3',{},titles[c.kind]),p(label(c.incoming.deleted&&c.local?c.local:c.incoming)),h('details',{},h('summary',{},'Версия из файла'),h('pre',{class:'merge-details'},describe(c.incoming)))));
- showModal(h('h2',{},'Предпросмотр версий книг'),p('Файл содержит версии книг и отметки удаления. Отсутствие книги в файле не означает удаление. Используй только файлы, которым доверяешь.'),h('h3',{},'Изменения: '+plan.changes.length),changes.length?changes:p('Нет новых изменений.'),h('h3',{},'Конфликты: '+plan.conflicts.length),conflicts.length?conflicts:p('Нет конфликтов.'),message,plan.changes.length||plan.conflicts.length?apply:btn('Готово',()=>modal.close(),'primary'));
+ showModal(h('h2',{},'Предпросмотр версий книг'),p('Файл содержит версии книг, отметки удаления и (в новом формате) сеансы чтения с ID. Отсутствие книги в файле не означает удаление. Используй только файлы, которым доверяешь.'),h('h3',{},'Изменения: '+plan.changes.length),changes.length?changes:p('Нет новых изменений.'),h('h3',{},'Конфликты: '+plan.conflicts.length),conflicts.length?conflicts:p('Нет конфликтов.'),h('h3',{},'Новые сеансы: '+addedSessions.length),addedSessions.length?h('details',{},h('summary',{},'Показать сеансы'),...addedSessions.map(r=>p(r.title+' · '+new Date(r.date).toLocaleString('ru-RU')+' · '+r.words+' слов'))):null,message,plan.changes.length||plan.conflicts.length||addedSessions.length?apply:btn('Готово',()=>modal.close(),'primary'));
 }
 function encryptedBackupDialog(mode,buffer=null){
  const sync=mode==='sync-export'||mode==='sync-import',importing=mode==='import'||mode==='merge'||mode==='sync-import',merging=mode==='merge';
  if(!globalThis.crypto?.subtle)throw Error('Для защищённых копий нужен HTTPS и Web Crypto.');
- if(importing)(sync?parseSyncHeader:parseHeader)(buffer);
+ if(importing)(sync?parseAnySyncHeader:parseHeader)(buffer);
  if(screen!=='settings'||readOnly||updating)throw Error('Открой Сервис в активной вкладке.');
  const password=h('input',{type:'password',id:'encrypted-password',autocomplete:'off',maxlength:1024,spellcheck:'false'});
  const repeat=importing?null:h('input',{type:'password',id:'encrypted-repeat',autocomplete:'off',maxlength:1024,spellcheck:'false'});
@@ -354,7 +357,7 @@ function encryptedBackupDialog(mode,buffer=null){
    await flush();
    if(!modal.open||!mc.contains(action)||screen!=='settings'||readOnly)throw Error('Действие отменено.');
    if(importing){
-    const value=await (sync?decryptBookExchange:decryptBackup)(buffer,secret);secret='';
+    const value=await (sync?decryptAnySync:decryptBackup)(buffer,secret);secret='';
     if(!modal.open||!mc.contains(action)||screen!=='settings'||readOnly)throw Error('Действие отменено.');
     if(sync){await bookExchangePreview(value,()=>modal.open&&mc.contains(action));cleanup();modal.removeEventListener('close',cleanup);return}
     if(merging){
@@ -365,7 +368,7 @@ function encryptedBackupDialog(mode,buffer=null){
     if(restored){modal.close()}else{message.textContent='Восстановление отменено. Данные не изменены.'}
    }else{
     const current=sync?await committedBookLedger():null;
-    const output=await (sync?encryptBookExchange(projectBookRecords(current.bookLedger,current.value.books,current.revision),secret):encryptBackup(webBackup(),secret));secret='';
+    const output=await (sync?encryptReadingExchange(projectReadingExchange(current.bookLedger,current.value.books,current.value.history,current.revision),secret):encryptBackup(webBackup(),secret));secret='';
     if(!modal.open||!mc.contains(action)||screen!=='settings'||readOnly)throw Error('Действие отменено.');
     downloadBlob(sync?'FOCUS-books.focussync':'FOCUS-web-backup.focusenc',new Blob([output],{type:'application/octet-stream'}));
     modal.close();notice(sync?'Файл версий книг скачан':'Зашифрованная копия скачана');
@@ -375,7 +378,7 @@ function encryptedBackupDialog(mode,buffer=null){
  },'primary');
  modal.addEventListener('cancel',cancel);modal.addEventListener('close',cleanup,{once:true});
  showModal(h('h2',{},sync?(importing?'Открыть версии книг':'Защищённый обмен книгами'):importing?'Открыть защищённую копию':'Защищённая копия Web'),
-  p(sync?'Файл содержит книги, их версии и отметки удаления. Только ручной обмен между доверенными браузерами; пароль не удостоверяет личность отправителя.':merging?'После проверки пароля откроется предпросмотр объединения.':importing?'После проверки пароля и содержимого потребуется отдельное подтверждение замены локальных данных.':'Книги, задания, история, черновики и настройки шифруются на этом устройстве. Пароль не сохраняется. Без него восстановление невозможно.'),
+  p(sync?'Файл содержит книги, их версии, отметки удаления и сеансы чтения с ID. Только ручной обмен между доверенными браузерами; пароль не удостоверяет личность отправителя.':merging?'После проверки пароля откроется предпросмотр объединения.':importing?'После проверки пароля и содержимого потребуется отдельное подтверждение замены локальных данных.':'Книги, задания, история, черновики и настройки шифруются на этом устройстве. Пароль не сохраняется. Без него восстановление невозможно.'),
   p('Используй длинную уникальную парольную фразу (минимум 12 символов). Сохрани её отдельно.'),
   field('Пароль',password),repeat?field('Повтори пароль',repeat):null,message,action);
  password.focus();
@@ -391,11 +394,11 @@ function bookLedgerCard(){
    await save({enableBookLedger:true,deviceId:uuid()});bookLedgerEnabled=true;render();notice('Локальный журнал версий включён');
   }finally{enable.disabled=false}
  },'primary');
- return card(h('h2',{},'Подготовка синхронизации'),h('p',{id:'book-ledger-status',class:'muted'},bookLedgerEnabled?'Журнал версий книг включён на этом устройстве.':'Журнал версий книг выключен.'),p('Экспериментальный локальный этап: версии книг и отметки удаления сохраняются вместе с библиотекой. Автоматического обмена пока нет.'),bookLedgerEnabled?[btn('Скачать версии книг',()=>encryptedBackupDialog('sync-export'),'primary'),filePicker('Объединить версии книг','.focussync',buffer=>encryptedBackupDialog('sync-import',buffer),ENCRYPTED_SYNC_LIMIT,true)]:enable);
+ return card(h('h2',{},'Подготовка синхронизации'),h('p',{id:'book-ledger-status',class:'muted'},bookLedgerEnabled?'Журнал версий книг включён на этом устройстве.':'Журнал версий книг выключен.'),p('Экспериментальный локальный этап: обмен включает версии книг, отметки удаления и новые сеансы чтения. Старые сеансы без ID не передаются. Автоматического обмена пока нет.'),bookLedgerEnabled?[btn('Скачать версии книг',()=>encryptedBackupDialog('sync-export'),'primary'),filePicker('Объединить версии книг','.focussync',buffer=>encryptedBackupDialog('sync-import',buffer),ENCRYPTED_SYNC_LIMIT,true)]:enable);
 }
 function settings(){const current=profile(),sel=select([['classic','Classic'],['fiction','Fiction'],['study','Study']],state.profile),speed=h('input',{type:'number',min:200,max:550,step:25,value:current.wpm}),font=h('input',{type:'number',min:15,max:28,value:current.font}),strength=h('input',{type:'number',min:0,max:200,value:current.strength}),pageSize=h('input',{type:'number',min:40,max:200,value:current.pageSize}),theme=select([['dark','Графит'],['black','Чёрный'],['paper','Бумага']],current.theme),rest=h('input',{type:'checkbox',checked:current.rest});
  sel.addEventListener('change',async()=>{state.profile=sel.value;await save();render()});const install=h('button',{type:'button',hidden:typeof navigator.install!=='function',onclick:async()=>{try{await navigator.install();notice('Приложение установлено или открыто')}catch(e){notice(e.name==='AbortError'?'Установка отменена':'Не удалось начать установку')}}},'Установить приложение');
- paint(...title('Сервис','Управление чтением, резервными копиями и офлайн-режимом.'),card(h('h2',{},'Профили чтения'),field('Профиль',sel),h('div',{class:'grid'},field('Темп, слов/мин',speed),field('Размер текста, px',font),field('Адаптация, 0–200%',strength),field('Слов на странице',pageSize),field('Тема',theme)),h('label',{class:'row'},rest,'Перерыв 15 секунд примерно каждые 2 минуты на границе абзаца'),btn('Сохранить профиль',async()=>{for(const x of [speed,font,strength,pageSize])if(!x.checkValidity()||x.value==='')throw Error('Проверь настройки');state.profiles[state.profile]=cleanProfile({wpm:+speed.value,font:+font.value,strength:+strength.value,pageSize:+pageSize.value,theme:theme.value,rest:rest.checked},current);await save();notice('Профиль сохранён')},'primary')),h('div',{class:'grid'},card(h('h2',{},'Резервная копия'),p('Скачивай регулярно: данные браузера могут быть удалены. JSON не зашифрован. Для приватного переноса выбери защищённую копию.'),btn('Полная копия Web',()=>download('FOCUS-web-backup.json',webBackup()),'primary'),btn('Копия библиотеки (Android v1)',()=>download('FOCUS-backup.json',libraryBackup())),filePicker('Восстановить копию','.json',txt=>restore(JSON.parse(txt)),WEB_BACKUP_LIMIT),nativeLabControls(),btn('Защищённая копия Web',()=>encryptedBackupDialog('export'),'primary'),filePicker('Открыть защищённую копию','.focusenc',buffer=>encryptedBackupDialog('import',buffer),ENCRYPTED_LIMIT,true),h('h3',{},'Перенос между устройствами'),p('Объединение не заменяет всю библиотеку. Сначала покажу новые записи и конфликты.'),filePicker('Объединить копию Web','.json',txt=>previewPortableMerge(JSON.parse(txt)),WEB_BACKUP_LIMIT),filePicker('Объединить защищённую копию','.focusenc',buffer=>encryptedBackupDialog('merge',buffer),ENCRYPTED_LIMIT,true)),bookLedgerCard(),card(h('h2',{},'Словарь'),p('Слова и определения хранятся на устройстве.'),btn('Открыть словарь',()=>dictionary())),card(h('h2',{},'Установка'),p('В Chrome или Edge открой меню браузера → Установить приложение. На iOS — Поделиться → На экран «Домой». Если установка недоступна, читай в обычной вкладке.'),install,btn('Запросить постоянное хранилище',async()=>{const ok=await navigator.storage?.persist?.();notice(ok?'Браузер разрешил постоянное хранилище':'Браузер не гарантирует хранение; делай копии')}),btn('Проверить обновления',checkUpdate))),p('Beta 04c: защищённый файловый обмен версиями книг. Автоматическая синхронизация, OCR и фоновые уведомления пока не поддержаны.','warning'))}
+ paint(...title('Сервис','Управление чтением, резервными копиями и офлайн-режимом.'),card(h('h2',{},'Профили чтения'),field('Профиль',sel),h('div',{class:'grid'},field('Темп, слов/мин',speed),field('Размер текста, px',font),field('Адаптация, 0–200%',strength),field('Слов на странице',pageSize),field('Тема',theme)),h('label',{class:'row'},rest,'Перерыв 15 секунд примерно каждые 2 минуты на границе абзаца'),btn('Сохранить профиль',async()=>{for(const x of [speed,font,strength,pageSize])if(!x.checkValidity()||x.value==='')throw Error('Проверь настройки');state.profiles[state.profile]=cleanProfile({wpm:+speed.value,font:+font.value,strength:+strength.value,pageSize:+pageSize.value,theme:theme.value,rest:rest.checked},current);await save();notice('Профиль сохранён')},'primary')),h('div',{class:'grid'},card(h('h2',{},'Резервная копия'),p('Скачивай регулярно: данные браузера могут быть удалены. JSON не зашифрован. Для приватного переноса выбери защищённую копию.'),btn('Полная копия Web',()=>download('FOCUS-web-backup.json',webBackup()),'primary'),btn('Копия библиотеки (Android v1)',()=>download('FOCUS-backup.json',libraryBackup())),filePicker('Восстановить копию','.json',txt=>restore(JSON.parse(txt)),WEB_BACKUP_LIMIT),nativeLabControls(),btn('Защищённая копия Web',()=>encryptedBackupDialog('export'),'primary'),filePicker('Открыть защищённую копию','.focusenc',buffer=>encryptedBackupDialog('import',buffer),ENCRYPTED_LIMIT,true),h('h3',{},'Перенос между устройствами'),p('Объединение не заменяет всю библиотеку. Сначала покажу новые записи и конфликты.'),filePicker('Объединить копию Web','.json',txt=>previewPortableMerge(JSON.parse(txt)),WEB_BACKUP_LIMIT),filePicker('Объединить защищённую копию','.focusenc',buffer=>encryptedBackupDialog('merge',buffer),ENCRYPTED_LIMIT,true)),bookLedgerCard(),card(h('h2',{},'Словарь'),p('Слова и определения хранятся на устройстве.'),btn('Открыть словарь',()=>dictionary())),card(h('h2',{},'Установка'),p('В Chrome или Edge открой меню браузера → Установить приложение. На iOS — Поделиться → На экран «Домой». Если установка недоступна, читай в обычной вкладке.'),install,btn('Запросить постоянное хранилище',async()=>{const ok=await navigator.storage?.persist?.();notice(ok?'Браузер разрешил постоянное хранилище':'Браузер не гарантирует хранение; делай копии')}),btn('Проверить обновления',checkUpdate))),p('Beta 04d: защищённый файловый обмен книгами и сеансами. Автоматическая синхронизация, OCR и фоновые уведомления пока не поддержаны.','warning'))}
 const dkey=t=>'task:'+t.id;
 async function init(){
  if(navigator.locks){const acquired=await new Promise((resolve,reject)=>navigator.locks.request('focus-web-v1-write',{ifAvailable:true},lock=>{if(!lock){resolve(false);return}resolve(true);return new Promise(r=>lockRelease=r)}).catch(reject));if(!acquired){readOnly=true;saveStatus.textContent='Другая вкладка открыта';paint(...title('FOCUS уже открыт','Для защиты библиотеки закрой другую вкладку FOCUS, затем обнови эту.'),btn('Обновить',()=>location.reload()));return}}
