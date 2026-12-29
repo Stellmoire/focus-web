@@ -1,0 +1,3 @@
+# Issue #17 — Beta 04a sync foundation
+2026-12-29. Baseline b1cce283804e841ae9421450d12bbebcc787970f.
+New ordinary reading sessions get a stable UUID; Web backups and restore preserve it and measured timing fields. Merge by ID rejects divergent immutable records, legacy exact-record multiset stays compatible. Transport-neutral, bounded causal record protocol with vector clocks, explicit tombstones and conflict resolution. No storage adapter, enrollment, server, background transport, migration of old sessions, tombstone propagation in existing file merge, or Android changes. Tests: independent record clocks, stale updates, delete/update concurrency, replay, invalid payloads, and full browser regression.
