@@ -1,3 +1,4 @@
+import {planFullExchange} from './full-exchange.js';
 import {planReadingExchange} from './reading-exchange.js';
 import {validateBookLedger,createBookLedger,advanceBookLedger,planBookExchange} from './book-ledger.js';
 export class RevisionConflict extends Error {
@@ -44,13 +45,19 @@ export function writeSnapshot(db,value,expected,options={}){
    const r=req.result??0;
    if(!validRevision(r)||r!==expected){abort(new RevisionConflict());return}
    try{
-    if(ledger.result===undefined&&!options.enableBookLedger){if(options.bookExchange||options.readingExchange)throw Error('Сначала включи журнал версий');commit();return}
+    if(ledger.result===undefined&&!options.enableBookLedger){if(options.bookExchange||options.readingExchange||options.fullExchange)throw Error('Сначала включи журнал версий');commit();return}
     const previous=store.get('main');
     previous.onsuccess=()=>{
      try{
       if(ledger.result!==undefined){
        if(options.enableBookLedger)throw Error('Журнал версий уже включён');
-       if(options.readingExchange){
+       if(options.fullExchange){
+        if(options.bookExchange||options.readingExchange||options.replaceLibrary||options.deleteBookId!==undefined)throw Error('Несовместимые операции');
+        const {incoming,choices,domainChoices}=options.fullExchange;
+        const result=planFullExchange(ledger.result,previous.result,expected,incoming).resolve(choices,domainChoices);
+        if(JSON.stringify(result.state)!==JSON.stringify(value))throw Error('План обмена не соответствует записи');
+        commit(result.ledger);
+       }else if(options.readingExchange){
         if(options.bookExchange||options.replaceLibrary||options.deleteBookId!==undefined)throw Error('Несовместимые операции');
         const {incoming,choices}=options.readingExchange;
         const result=planReadingExchange(ledger.result,previous.result?.books,previous.result?.history,expected,incoming).resolve(choices);
@@ -67,7 +74,7 @@ export function writeSnapshot(db,value,expected,options={}){
        }else commit(advanceBookLedger(ledger.result,previous.result?.books,value.books,expected,options));
       }else{
        // Enrollment is not an implicit edit or replacement of the library.
-       if(options.bookExchange||options.readingExchange)throw Error('Несовместимые операции');
+       if(options.bookExchange||options.readingExchange||options.fullExchange)throw Error('Несовместимые операции');
        const oldBooks=previous.result?.books??[];
        if(JSON.stringify(oldBooks)!==JSON.stringify(value.books))throw Error('Сначала сохрани библиотеку');
        commit(createBookLedger(value.books,expected+1,options.deviceId));
@@ -81,10 +88,4 @@ export function writeSnapshot(db,value,expected,options={}){
   tx.onerror=()=>{/* onabort reports the transaction failure */}
  });
 }
-export const MiB=1024*1024;
-export const BACKUP_LIMIT=24*MiB,WEB_BACKUP_LIMIT=48*MiB;
-export function backupJson(value,limit=BACKUP_LIMIT){
- const json=JSON.stringify(value);
- if(typeof json!=='string'||new TextEncoder().encode(json).length>limit)throw Error('Копия превышает допустимый размер. Экспортируй библиотеку и исследования отдельно.');
- return json;
-}
+export {MiB,BACKUP_LIMIT,WEB_BACKUP_LIMIT,backupJson} from './backup-limits.js';

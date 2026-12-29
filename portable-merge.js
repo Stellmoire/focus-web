@@ -1,7 +1,7 @@
 import {scan,validateTask,validateBackup} from './core.js';
 import {cleanMeta} from './coach.js';
 import {same,mergeResults,validatePackageMap,validateWebDraft} from './lab-backup.js';
-import {validateFullBackupEnvelope} from './encrypted-backup.js';
+import {validateFullBackupEnvelope} from './backup-limits.js';
 
 const obj=x=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const text=(x,max)=>typeof x==='string'&&x.length<=max;

@@ -14,7 +14,7 @@ const puppeteer=require(process.env.FOCUS_PUPPETEER||'puppeteer');
 const root=fileURLToPath(new URL('../',import.meta.url)).replace(/\/$/,'');const dir=await fs.mkdtemp(path.join(tmpdir(),'focus-web-smoke-'));
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.svg':'image/svg+xml'};
 let nextRelease=false;
-const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-beta-04d','focus-web-beta-04e'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / β04d','WEB / β04e'));res.end(body)}catch{res.statusCode=404;res.end()}});
+const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-beta-04e','focus-web-beta-05'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / β04e','WEB / β05'));res.end(body)}catch{res.statusCode=404;res.end()}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base='http://127.0.0.1:'+server.address().port+'/focus-web/';
 let browser;try{
@@ -90,7 +90,7 @@ let browser;try{
  await click('Сервис','header');
  const getRevision=()=>page.evaluate(async()=>{const {openStorage,readSnapshot}=await import('./storage.js');const db=await openStorage();try{return (await readSnapshot(db)).revision}finally{db.close()}});
  const rev=await getRevision();
- const encryptedUpload=async file=>{await (await page.waitForSelector('main input[accept=".focusenc"]')).uploadFile(file);await page.waitForSelector('#encrypted-password')};
+ const encryptedUpload=async file=>{await (await page.waitForSelector('main input[accept=".focusenc"]')).uploadFile(file);await page.waitForFunction(()=>document.querySelector('#modal').open&&document.querySelector('#encrypted-password')&&!document.querySelector('#modal-close').disabled)};
  await encryptedUpload(encryptedPath);await fill('#encrypted-password','wrong only-test password');await click('Расшифровать и проверить','#modal');await page.waitForFunction(()=>document.querySelector('#encrypted-message').textContent.includes('Неверный пароль'));
  assert.equal(await getRevision(),rev);assert.equal(await page.$eval('#encrypted-password',e=>e.value),'');
  await click('Закрыть','#modal');await page.waitForFunction(()=>!document.querySelector('#modal').open);
@@ -211,10 +211,10 @@ let browser;try{
  });
  assert.equal(refused,false);await second.close();
  await click('Сервис','header');await click('Проверить обновления');
- await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / β04e');
+ await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / β05');
  await page.waitForFunction(()=>document.querySelector('#save-status')?.textContent==='Сохранено локально');
  const keys=await page.evaluate(()=>caches.keys());
- assert.ok(keys.includes('focus-web-beta-04e'));assert.ok(!keys.includes('focus-web-beta-04d'));assert.ok(keys.includes('atlas-foreign-test'));
+ assert.ok(keys.includes('focus-web-beta-05'));assert.ok(!keys.includes('focus-web-beta-04e'));assert.ok(keys.includes('atlas-foreign-test'));
  await page.setOfflineMode(true);await page.reload({waitUntil:'domcontentloaded'});await click('Библиотека','header');await contains('Test PDF');
  console.log('PASS scoped service worker activation guard, saved update, foreign cache preservation and offline data');
  // Simulate a browser without Web Locks. A stale UI is fenced at the DB, not merely by navigation.
@@ -287,9 +287,9 @@ let browser;try{
  await (await page.createCDPSession()).send('Page.setDownloadBehavior',{behavior:'allow',downloadPath:dir});
  await click('Скачать версии книг');await fill('#encrypted-password',testPassword);await fill('#encrypted-repeat',testPassword);await click('Зашифровать и скачать','#modal');await page.waitForFunction(()=>!document.querySelector('#modal').open);
  const syncFile=path.join(dir,'FOCUS-books.focussync');for(let i=0;i<80;i++){if(await fs.stat(syncFile).then(()=>true).catch(()=>false))break;await new Promise(r=>setTimeout(r,100))}
- const {decryptReadingExchange,encryptReadingExchange,encryptBookExchange}=await import('../encrypted-backup.js');
+ const {decryptFullExchange,encryptFullExchange,encryptReadingExchange,encryptBookExchange}=await import('../encrypted-backup.js');
  assert.ok(await fs.stat(syncFile).then(()=>true).catch(()=>false),'Missing version archive; downloads: '+(await fs.readdir(dir)).join(', '));
- const exported=await decryptReadingExchange(await fs.readFile(syncFile),testPassword);assert.ok(exported.books.records.some(r=>r.id===bookId&&!r.deleted));assert.ok(exported.sessions.length>0);
+ const fullExport=await decryptFullExchange(await fs.readFile(syncFile),testPassword),exported=fullExport.reading;assert.ok(fullExport.domains.tasks.length>0);assert.ok(exported.books.records.some(r=>r.id===bookId&&!r.deleted));assert.ok(exported.sessions.length>0);
  const peerContext=await browser.createBrowserContext();const peerPage=await peerContext.newPage();await peerPage.setViewport({width:1280,height:900});peerPage.on('dialog',d=>d.accept());
  try{
   await peerPage.goto(base+'#settings',{waitUntil:'networkidle0'});
@@ -301,8 +301,9 @@ let browser;try{
   await (await peerPage.waitForSelector('input[accept=".focussync"]')).uploadFile(syncFile);await peerFill('#encrypted-password','wrong only-test password');await peerClick('Расшифровать и проверить','#modal');await peerPage.waitForFunction(()=>document.querySelector('#encrypted-message').textContent.includes('Неверный пароль'));
   const empty=await peerStored();assert.equal(empty.value.books.length,0);
   await peerFill('#encrypted-password',testPassword);await peerClick('Расшифровать и проверить','#modal');await peerPage.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Предпросмотр версий книг'));
+  for(const sel of await peerPage.$$('#modal select'))await sel.select('incoming');
   await peerClick('Применить версии книг','#modal');await peerPage.waitForFunction(()=>!document.querySelector('#modal').open&&document.querySelector('#status').textContent.includes('Версии книг объединены'));
-  const peerImported=await peerStored();assert.notEqual(peerImported.bookLedger.deviceId,deviceId);assert.ok(peerImported.value.books.some(b=>b.id===bookId));assert.equal(peerImported.revision,empty.revision+1);assert.deepEqual(peerImported.value.history,exported.sessions);
+  const peerImported=await peerStored();assert.notEqual(peerImported.bookLedger.deviceId,deviceId);assert.ok(peerImported.value.books.some(b=>b.id===bookId));assert.equal(peerImported.revision,empty.revision+1);assert.deepEqual(peerImported.value.history,exported.sessions);assert.deepEqual(peerImported.value.tasks,fullExport.domains.tasks);assert.deepEqual(peerImported.value.results,fullExport.domains.results);assert.deepEqual(peerImported.value.drafts,fullExport.domains.drafts);assert.deepEqual(peerImported.value.profiles,fullExport.domains.profiles);
   // A new reading session in the peer is produced by the real reader.
   await peerClick('Библиотека','header');await peerClick('Вставить текст');
   await peerFill('#modal input','Peer new session');await peerFill('#modal textarea','One two three four five.');await peerClick('Сохранить','#modal');
@@ -317,17 +318,19 @@ let browser;try{
   await peerPage.waitForFunction(()=>document.querySelector('#modal').open&&document.querySelector('#modal-content').textContent.includes('Удалить книгу'));
   await peerClick('Удалить книгу','#modal');await peerPage.waitForFunction(()=>!document.querySelector('#modal').open);
   const peerDeleted=await peerStored();assert.ok(peerDeleted.bookLedger.entries.find(e=>e.id===bookId).deleted);
-  const remoteSnapshot=await peerPage.evaluate(async()=>{const {openStorage,readSnapshot}=await import('./storage.js');const {projectReadingExchange}=await import('./reading-exchange.js');const db=await openStorage();try{const s=await readSnapshot(db);return projectReadingExchange(s.bookLedger,s.value.books,s.value.history,s.revision)}finally{db.close()}});
-  const returnFile=path.join(dir,'peer-return.focussync');await fs.writeFile(returnFile,await encryptReadingExchange(remoteSnapshot,testPassword));
+  const remoteSnapshot=await peerPage.evaluate(async()=>{const {openStorage,readSnapshot}=await import('./storage.js');const {projectFullExchange}=await import('./full-exchange.js');const db=await openStorage();try{const s=await readSnapshot(db);return projectFullExchange(s.bookLedger,s.value,s.revision)}finally{db.close()}});
+  const returnFile=path.join(dir,'peer-return.focussync');remoteSnapshot.domains.profiles.classic.wpm=425;await fs.writeFile(returnFile,await encryptFullExchange(remoteSnapshot,testPassword));
   const openSync=async file=>{await (await page.waitForSelector('input[accept=".focussync"]')).uploadFile(file);await fill('#encrypted-password',testPassword);await click('Расшифровать и проверить','#modal');await page.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Предпросмотр версий книг'))};
   const before=await stored();await openSync(returnFile);await page.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Удаление')&&document.querySelector('#modal-content').textContent.includes('Новые сеансы: 1'));
+  for(const sel of await page.$$('#modal select'))await sel.select('incoming');
   dismissNextConfirm=true;await click('Применить версии книг','#modal');await page.waitForFunction(()=>document.querySelector('#book-exchange-message').textContent.includes('отменён'));assert.equal((await stored()).revision,before.revision);
   await click('Применить версии книг','#modal');await page.waitForFunction(()=>!document.querySelector('#modal').open&&document.querySelector('#status').textContent.includes('Версии книг объединены'));
-  const received=await stored();assert.equal(received.revision,before.revision+1);assert.equal(received.bookLedger.deviceId,deviceId);assert.ok(!received.value.books.some(b=>b.id===bookId));assert.ok(received.bookLedger.entries.find(e=>e.id===bookId).deleted);assert.deepEqual(received.value.history,[...before.value.history,peerRead.value.history.at(-1)]);assert.deepEqual(received.value.results,before.value.results);
-  await openSync(syncFile);await page.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Изменения: 0')&&document.querySelector('#modal-content').textContent.includes('Конфликты: 0'));await click('Готово','#modal');assert.equal((await stored()).revision,received.revision);
+  const received=await stored();assert.equal(received.revision,before.revision+1);assert.equal(received.bookLedger.deviceId,deviceId);assert.ok(!received.value.books.some(b=>b.id===bookId));assert.ok(received.bookLedger.entries.find(e=>e.id===bookId).deleted);assert.deepEqual(received.value.history,[...before.value.history,peerRead.value.history.at(-1)]);assert.deepEqual(received.value.results,before.value.results);assert.equal(received.value.profiles.classic.wpm,425);
+  const v2File=path.join(dir,'legacy-v2.focussync');await fs.writeFile(v2File,await encryptReadingExchange(exported,testPassword));
+  await openSync(v2File);await page.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Изменения: 0')&&document.querySelector('#modal-content').textContent.includes('Конфликты: 0'));await click('Готово','#modal');assert.equal((await stored()).revision,received.revision);
   const legacySync=path.join(dir,'legacy-v1.focussync');await fs.writeFile(legacySync,await encryptBookExchange(exported.books,testPassword));
   await openSync(legacySync);await page.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Изменения: 0')&&document.querySelector('#modal-content').textContent.includes('Новые сеансы: 0'));await click('Готово','#modal');assert.equal((await stored()).revision,received.revision);
-  console.log('PASS encrypted v2 book/session exchange across isolated browser contexts, v1 compatibility, deletion, canceled commit and stale replay');
+  console.log('PASS encrypted v3 full-domain exchange across isolated browser contexts, v1/v2 compatibility, profile choice, deletion, canceled commit and stale replay');
   const exact=await page.evaluate(async()=>{
    const {openStorage,readSnapshot,writeSnapshot}=await import('./storage.js');
    const {createBookLedger,projectBookRecords,planBookExchange}=await import('./book-ledger.js');
@@ -356,11 +359,29 @@ let browser;try{
     const final=await readSnapshot(b);
     if(final.revision!==4||final.bookLedger.revision!==4||final.value.history[0].sessionId!==session.sessionId||final.value.books[0].id!==item.id)throw Error('Reading exchange not atomic');
     if(await writeSnapshot(b,{books:reading.books,history:reading.history},3,readOptions).then(()=>true,e=>e.name!=='RevisionConflict'))throw Error('Stale reading exchange accepted');
+    const {projectFullExchange,planFullExchange}=await import('./full-exchange.js');
+    const profile={wpm:350,font:19,strength:100,theme:'dark',rest:true,pageSize:100};
+    const domains={tasks:[],drafts:{},results:[],coachMeta:{},packageMap:{},dictionary:[],profiles:{classic:{...profile},fiction:{...profile},study:{...profile}},profile:'classic'};
+    await writeSnapshot(a,{...final.value,...domains},4);
+    const v3base=await readSnapshot(a);
+    const incomingV3=projectFullExchange(v3base.bookLedger,v3base.value,5);
+    incomingV3.domains.dictionary=[{term:'Word',label:'Word',definition:'Definition'}];
+    incomingV3.domains.profiles.classic.wpm=375;
+    const v3plan=planFullExchange(v3base.bookLedger,v3base.value,5,incomingV3),domainChoices=Object.fromEntries(v3plan.domainConflicts.map(c=>[c.id,'incoming']));
+    const v3result=v3plan.resolve([],domainChoices),v3opts={fullExchange:{incoming:incomingV3,choices:[],domainChoices}};
+    if(await writeSnapshot(a,{...v3result.state,dictionary:[]},5,v3opts).then(()=>true,()=>false))throw Error('Unreviewed dictionary mutation accepted');
+    if(await writeSnapshot(a,{...v3result.state,profile:'study'},5,v3opts).then(()=>true,()=>false))throw Error('Unreviewed profile mutation accepted');
+    if((await readSnapshot(a)).revision!==5)throw Error('Failed full exchange changed revision');
+    await writeSnapshot(a,v3result.state,5,v3opts);
+    const v3final=await readSnapshot(b);
+    if(v3final.revision!==6||v3final.bookLedger.revision!==6||v3final.value.dictionary[0].term!=='Word'||v3final.value.profiles.classic.wpm!==375)throw Error('Full exchange not atomic');
+    if(await writeSnapshot(b,v3result.state,5,v3opts).then(()=>true,e=>e.name!=='RevisionConflict'))throw Error('Stale full exchange accepted');
+
 
     return true;
    }finally{a.close();b.close();indexedDB.deleteDatabase(name)}
   });
-  assert.equal(exact,true);console.log('PASS v1/v2 exchange rejects unreviewed content, unrelated mutations and stale revisions atomically');
+  assert.equal(exact,true);console.log('PASS v1/v2/v3 exchange rejects unreviewed content, unrelated mutations and stale revisions atomically');
 
  }finally{await peerContext.close()}
 
