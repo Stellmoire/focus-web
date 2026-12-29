@@ -1,0 +1,3 @@
+# Issue #19 — Beta 04b local book ledger
+2026-12-29. Baseline ed53e282ba090899d5582f5a3b08757690fa0d7f.
+Opt-in pilot: persist book clocks and tombstones in a separate IndexedDB key in the same transaction as main/revision. No duplicate book texts in ledger; derive a bounded protocol snapshot from exact committed books and clocks. Explicit delete and replacement intent required, legacy merge cannot resurrect a tombstone. Existing backups do not transfer local device identity or clocks. Fail closed if ledger/revision diverges (including older writers); read-only recovery of main data remains possible. Book-only scope, no network or remote apply, no Android changes.

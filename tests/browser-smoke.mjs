@@ -14,7 +14,7 @@ const puppeteer=require(process.env.FOCUS_PUPPETEER||'puppeteer');
 const root=fileURLToPath(new URL('../',import.meta.url)).replace(/\/$/,'');const dir=await fs.mkdtemp(path.join(tmpdir(),'focus-web-smoke-'));
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.svg':'image/svg+xml'};
 let nextRelease=false;
-const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-beta-04a','focus-web-beta-04b'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / β04a','WEB / β04b'));res.end(body)}catch{res.statusCode=404;res.end()}});
+const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-beta-04b','focus-web-beta-04c'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / β04b','WEB / β04c'));res.end(body)}catch{res.statusCode=404;res.end()}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base='http://127.0.0.1:'+server.address().port+'/focus-web/';
 let browser;try{
@@ -211,10 +211,10 @@ let browser;try{
  });
  assert.equal(refused,false);await second.close();
  await click('Сервис','header');await click('Проверить обновления');
- await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / β04b');
+ await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / β04c');
  await page.waitForFunction(()=>document.querySelector('#save-status')?.textContent==='Сохранено локально');
  const keys=await page.evaluate(()=>caches.keys());
- assert.ok(keys.includes('focus-web-beta-04b'));assert.ok(!keys.includes('focus-web-beta-04a'));assert.ok(keys.includes('atlas-foreign-test'));
+ assert.ok(keys.includes('focus-web-beta-04c'));assert.ok(!keys.includes('focus-web-beta-04b'));assert.ok(keys.includes('atlas-foreign-test'));
  await page.setOfflineMode(true);await page.reload({waitUntil:'domcontentloaded'});await click('Библиотека','header');await contains('Test PDF');
  console.log('PASS scoped service worker activation guard, saved update, foreign cache preservation and offline data');
  // Simulate a browser without Web Locks. A stale UI is fenced at the DB, not merely by navigation.
@@ -239,6 +239,50 @@ let browser;try{
  // Close the isolated test tab without triggering a pending unload confirmation.
  await stale.close({runBeforeUnload:false});
  console.log('PASS stale application tab without Web Locks blocked; committed book retained and rejected snapshot exported');
+ // Book ledger pilot: real UI enrollment, edit, deletion, old archive rejection and explicit replacement.
+ await page.setViewport({width:1280,height:900});
+ const stored=()=>page.evaluate(async()=>{const {openStorage,readSnapshot}=await import('./storage.js');const db=await openStorage();try{return await readSnapshot(db)}finally{db.close()}});
+ await click('Сервис','header');await page.waitForSelector('#book-ledger-status');assert.equal(await page.$eval('#book-ledger-status',x=>x.textContent),'Журнал версий книг выключен.');
+ assert.equal((await stored()).bookLedger,undefined);
+ await click('Включить журнал версий');await page.waitForFunction(()=>document.querySelector('#book-ledger-status').textContent.includes('включён'));
+ const enrolled=await stored(),deviceId=enrolled.bookLedger.deviceId,bookId=enrolled.value.books.find(b=>b.title==='Test PDF').id;
+ const findEntry=(snap,id)=>snap.bookLedger.entries.find(e=>e.id===id);
+ assert.equal(enrolled.bookLedger.revision,enrolled.revision);assert.equal(findEntry(enrolled,bookId).clock[deviceId],1);
+ await click('Библиотека','header');await bookClick('Test PDF','Подробнее');await fill('#modal textarea','Версия после включения журнала');await click('Сохранить','#modal');await page.waitForFunction(()=>!document.querySelector('#modal').open);
+ const edited=await stored();assert.equal(edited.value.books.find(b=>b.id===bookId).notes,'Версия после включения журнала');assert.equal(findEntry(edited,bookId).clock[deviceId],2);
+ await bookClick('Test PDF','Подробнее');await click('Удалить книгу','#modal');await page.waitForFunction(()=>!document.querySelector('#modal').open&&!document.querySelector('main').textContent.includes('Test PDF'));
+ const deleted=await stored();assert.equal(deleted.bookLedger.revision,deleted.revision);assert.equal(findEntry(deleted,bookId).deleted,true);assert.equal(findEntry(deleted,bookId).clock[deviceId],3);
+ await click('Сервис','header');await mergeUpload(mergePath);await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Архив содержит удалённую книгу'));
+ assert.equal((await stored()).revision,deleted.revision);assert.equal(await page.$eval('#modal',e=>e.open),false);
+ await page.reload({waitUntil:'domcontentloaded'});await page.waitForSelector('#book-ledger-status');assert.equal((await stored()).bookLedger.deviceId,deviceId);
+ const restoreInput=await page.waitForSelector('main input[accept=".json"]');await restoreInput.uploadFile(mergePath);
+ await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Копия восстановлена'));
+ const restored=await stored();assert.ok(restored.value.books.some(b=>b.id===bookId));assert.equal(restored.bookLedger.deviceId,deviceId);assert.equal(findEntry(restored,bookId).deleted,false);assert.equal(findEntry(restored,bookId).clock[deviceId],4);
+ assert.equal(restored.bookLedger.revision,restored.revision);
+ // Independent real IDB transactions, including an old writer changing only main/revision.
+ const atomic=await page.evaluate(async()=>{
+  const {openStorage,readSnapshot,writeSnapshot}=await import('./storage.js');
+  const name='focus-test-ledger-'+crypto.randomUUID(),a=await openStorage(name),b=await openStorage(name),book={id:'a',title:'A',text:'Synthetic'};
+  try{
+   const r1=await writeSnapshot(a,{books:[book]},0);
+   const r2=await writeSnapshot(a,{books:[book]},r1,{enableBookLedger:true,deviceId:crypto.randomUUID()});
+   const first=await readSnapshot(a);
+   const jobs=await Promise.allSettled([writeSnapshot(a,{books:[]},r2,{deleteBookId:'a'}),writeSnapshot(b,{books:[{...book,title:'B'}]},r2)]);
+   if(jobs.filter(j=>j.status==='fulfilled').length!==1||jobs.filter(j=>j.status==='rejected'&&j.reason.name==='RevisionConflict').length!==1)throw Error('Ledger CAS failed');
+   const last=await readSnapshot(b),entry=last.bookLedger.entries[0];if(last.revision!==r2+1||last.bookLedger.revision!==last.revision||entry.deleted!==(last.value.books.length===0)||entry.clock[first.bookLedger.deviceId]!==2)throw Error('Ledger atomicity failed');
+   // The next unauthorized change is the opposite of the committed state.
+   const wrong=entry.deleted?[book]:[];
+   const reject=await writeSnapshot(a,{books:wrong},last.revision).then(()=>false,()=>true);
+   if(!reject)throw Error('Implicit delete/restore accepted');
+   const intact=await readSnapshot(a);if(JSON.stringify(intact)!==JSON.stringify(last))throw Error('Aborted transaction changed state');
+   await new Promise((resolve,reject)=>{const tx=a.transaction('state','readwrite');tx.objectStore('state').put(last.revision+1,'revision');tx.oncomplete=resolve;tx.onabort=reject});
+   const mismatch=await readSnapshot(b);if(!mismatch.bookLedgerError||!mismatch.value)throw Error('Old writer mismatch not detected');
+   if(await writeSnapshot(b,last.value,mismatch.revision).then(()=>true,()=>false))throw Error('Corrupt ledger reset');
+   return true;
+  }finally{a.close();b.close();indexedDB.deleteDatabase(name)}
+ });
+ assert.equal(atomic,true);console.log('PASS opt-in UI book ledger, edit/delete, stale archive refusal, explicit restore, atomic competing transactions and old-writer detection');
+
 
 
 }finally{await browser?.close();await new Promise(r=>server.close(r));await fs.rm(dir,{recursive:true,force:true})}
