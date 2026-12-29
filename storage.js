@@ -1,3 +1,4 @@
+import {planReadingExchange} from './reading-exchange.js';
 import {validateBookLedger,createBookLedger,advanceBookLedger,planBookExchange} from './book-ledger.js';
 export class RevisionConflict extends Error {
  constructor(){super('Данные уже изменены другой вкладкой. Сохрани отдельную копию и обнови страницу.');this.name='RevisionConflict'}
@@ -43,13 +44,20 @@ export function writeSnapshot(db,value,expected,options={}){
    const r=req.result??0;
    if(!validRevision(r)||r!==expected){abort(new RevisionConflict());return}
    try{
-    if(ledger.result===undefined&&!options.enableBookLedger){if(options.bookExchange)throw Error('Сначала включи журнал версий');commit();return}
+    if(ledger.result===undefined&&!options.enableBookLedger){if(options.bookExchange||options.readingExchange)throw Error('Сначала включи журнал версий');commit();return}
     const previous=store.get('main');
     previous.onsuccess=()=>{
      try{
       if(ledger.result!==undefined){
        if(options.enableBookLedger)throw Error('Журнал версий уже включён');
-       if(options.bookExchange){
+       if(options.readingExchange){
+        if(options.bookExchange||options.replaceLibrary||options.deleteBookId!==undefined)throw Error('Несовместимые операции');
+        const {incoming,choices}=options.readingExchange;
+        const result=planReadingExchange(ledger.result,previous.result?.books,previous.result?.history,expected,incoming).resolve(choices);
+        const {books:oldBooks,history:oldHistory,...oldRest}=previous.result,{books:newBooks,history:newHistory,...newRest}=value;
+        if(JSON.stringify(oldRest)!==JSON.stringify(newRest)||JSON.stringify(result.books)!==JSON.stringify(newBooks)||JSON.stringify(result.history)!==JSON.stringify(newHistory))throw Error('План обмена не соответствует записи');
+        commit(result.ledger);
+       }else if(options.bookExchange){
         if(options.replaceLibrary||options.deleteBookId!==undefined)throw Error('Несовместимые операции');
         const {incoming,choices}=options.bookExchange;
         const result=planBookExchange(ledger.result,previous.result?.books,expected,incoming).resolve(choices);
@@ -59,7 +67,7 @@ export function writeSnapshot(db,value,expected,options={}){
        }else commit(advanceBookLedger(ledger.result,previous.result?.books,value.books,expected,options));
       }else{
        // Enrollment is not an implicit edit or replacement of the library.
-       if(options.bookExchange)throw Error('Несовместимые операции');
+       if(options.bookExchange||options.readingExchange)throw Error('Несовместимые операции');
        const oldBooks=previous.result?.books??[];
        if(JSON.stringify(oldBooks)!==JSON.stringify(value.books))throw Error('Сначала сохрани библиотеку');
        commit(createBookLedger(value.books,expected+1,options.deviceId));

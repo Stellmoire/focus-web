@@ -14,7 +14,7 @@ const puppeteer=require(process.env.FOCUS_PUPPETEER||'puppeteer');
 const root=fileURLToPath(new URL('../',import.meta.url)).replace(/\/$/,'');const dir=await fs.mkdtemp(path.join(tmpdir(),'focus-web-smoke-'));
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.svg':'image/svg+xml'};
 let nextRelease=false;
-const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-beta-04c','focus-web-beta-04d'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / β04c','WEB / β04d'));res.end(body)}catch{res.statusCode=404;res.end()}});
+const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-beta-04d','focus-web-beta-04e'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / β04d','WEB / β04e'));res.end(body)}catch{res.statusCode=404;res.end()}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base='http://127.0.0.1:'+server.address().port+'/focus-web/';
 let browser;try{
@@ -211,10 +211,10 @@ let browser;try{
  });
  assert.equal(refused,false);await second.close();
  await click('Сервис','header');await click('Проверить обновления');
- await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / β04d');
+ await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / β04e');
  await page.waitForFunction(()=>document.querySelector('#save-status')?.textContent==='Сохранено локально');
  const keys=await page.evaluate(()=>caches.keys());
- assert.ok(keys.includes('focus-web-beta-04d'));assert.ok(!keys.includes('focus-web-beta-04c'));assert.ok(keys.includes('atlas-foreign-test'));
+ assert.ok(keys.includes('focus-web-beta-04e'));assert.ok(!keys.includes('focus-web-beta-04d'));assert.ok(keys.includes('atlas-foreign-test'));
  await page.setOfflineMode(true);await page.reload({waitUntil:'domcontentloaded'});await click('Библиотека','header');await contains('Test PDF');
  console.log('PASS scoped service worker activation guard, saved update, foreign cache preservation and offline data');
  // Simulate a browser without Web Locks. A stale UI is fenced at the DB, not merely by navigation.
@@ -287,9 +287,9 @@ let browser;try{
  await (await page.createCDPSession()).send('Page.setDownloadBehavior',{behavior:'allow',downloadPath:dir});
  await click('Скачать версии книг');await fill('#encrypted-password',testPassword);await fill('#encrypted-repeat',testPassword);await click('Зашифровать и скачать','#modal');await page.waitForFunction(()=>!document.querySelector('#modal').open);
  const syncFile=path.join(dir,'FOCUS-books.focussync');for(let i=0;i<80;i++){if(await fs.stat(syncFile).then(()=>true).catch(()=>false))break;await new Promise(r=>setTimeout(r,100))}
- const {decryptBookExchange,encryptBookExchange}=await import('../encrypted-backup.js');
+ const {decryptReadingExchange,encryptReadingExchange,encryptBookExchange}=await import('../encrypted-backup.js');
  assert.ok(await fs.stat(syncFile).then(()=>true).catch(()=>false),'Missing version archive; downloads: '+(await fs.readdir(dir)).join(', '));
- const exported=await decryptBookExchange(await fs.readFile(syncFile),testPassword);assert.ok(exported.records.some(r=>r.id===bookId&&!r.deleted));
+ const exported=await decryptReadingExchange(await fs.readFile(syncFile),testPassword);assert.ok(exported.books.records.some(r=>r.id===bookId&&!r.deleted));assert.ok(exported.sessions.length>0);
  const peerContext=await browser.createBrowserContext();const peerPage=await peerContext.newPage();await peerPage.setViewport({width:1280,height:900});peerPage.on('dialog',d=>d.accept());
  try{
   await peerPage.goto(base+'#settings',{waitUntil:'networkidle0'});
@@ -302,7 +302,14 @@ let browser;try{
   const empty=await peerStored();assert.equal(empty.value.books.length,0);
   await peerFill('#encrypted-password',testPassword);await peerClick('Расшифровать и проверить','#modal');await peerPage.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Предпросмотр версий книг'));
   await peerClick('Применить версии книг','#modal');await peerPage.waitForFunction(()=>!document.querySelector('#modal').open&&document.querySelector('#status').textContent.includes('Версии книг объединены'));
-  const peerImported=await peerStored();assert.notEqual(peerImported.bookLedger.deviceId,deviceId);assert.ok(peerImported.value.books.some(b=>b.id===bookId));assert.equal(peerImported.revision,empty.revision+1);
+  const peerImported=await peerStored();assert.notEqual(peerImported.bookLedger.deviceId,deviceId);assert.ok(peerImported.value.books.some(b=>b.id===bookId));assert.equal(peerImported.revision,empty.revision+1);assert.deepEqual(peerImported.value.history,exported.sessions);
+  // A new reading session in the peer is produced by the real reader.
+  await peerClick('Библиотека','header');await peerClick('Вставить текст');
+  await peerFill('#modal input','Peer new session');await peerFill('#modal textarea','One two three four five.');await peerClick('Сохранить','#modal');
+  await peerPage.waitForFunction(()=>[...document.querySelectorAll('main .card h3')].some(e=>e.textContent==='Peer new session'));
+  await peerPage.evaluate(()=>{const card=[...document.querySelectorAll('main .card')].find(c=>c.querySelector('h3')?.textContent==='Peer new session');[...card.querySelectorAll('button')].find(b=>b.textContent==='Читать').click()});
+  await peerClick('Завершить');await peerPage.waitForFunction(()=>document.querySelector('main').textContent.includes('Peer new session')&&document.querySelector('main').textContent.includes('100%'));
+  const peerRead=await peerStored();assert.equal(peerRead.value.history.length,exported.sessions.length+1);assert.ok(peerRead.value.history.at(-1).sessionId);
   // Delete in the independent UI, then encrypt exact committed projection.
   await peerClick('Библиотека','header');
   await peerPage.waitForFunction(()=>[...document.querySelectorAll('main .card h3')].some(e=>e.textContent==='Test PDF'));
@@ -310,15 +317,17 @@ let browser;try{
   await peerPage.waitForFunction(()=>document.querySelector('#modal').open&&document.querySelector('#modal-content').textContent.includes('Удалить книгу'));
   await peerClick('Удалить книгу','#modal');await peerPage.waitForFunction(()=>!document.querySelector('#modal').open);
   const peerDeleted=await peerStored();assert.ok(peerDeleted.bookLedger.entries.find(e=>e.id===bookId).deleted);
-  const remoteSnapshot=await peerPage.evaluate(async()=>{const {openStorage,readSnapshot}=await import('./storage.js');const {projectBookRecords}=await import('./book-ledger.js');const db=await openStorage();try{const s=await readSnapshot(db);return projectBookRecords(s.bookLedger,s.value.books,s.revision)}finally{db.close()}});
-  const returnFile=path.join(dir,'peer-return.focussync');await fs.writeFile(returnFile,await encryptBookExchange(remoteSnapshot,testPassword));
+  const remoteSnapshot=await peerPage.evaluate(async()=>{const {openStorage,readSnapshot}=await import('./storage.js');const {projectReadingExchange}=await import('./reading-exchange.js');const db=await openStorage();try{const s=await readSnapshot(db);return projectReadingExchange(s.bookLedger,s.value.books,s.value.history,s.revision)}finally{db.close()}});
+  const returnFile=path.join(dir,'peer-return.focussync');await fs.writeFile(returnFile,await encryptReadingExchange(remoteSnapshot,testPassword));
   const openSync=async file=>{await (await page.waitForSelector('input[accept=".focussync"]')).uploadFile(file);await fill('#encrypted-password',testPassword);await click('Расшифровать и проверить','#modal');await page.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Предпросмотр версий книг'))};
-  const before=await stored();await openSync(returnFile);await page.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Удаление'));
+  const before=await stored();await openSync(returnFile);await page.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Удаление')&&document.querySelector('#modal-content').textContent.includes('Новые сеансы: 1'));
   dismissNextConfirm=true;await click('Применить версии книг','#modal');await page.waitForFunction(()=>document.querySelector('#book-exchange-message').textContent.includes('отменён'));assert.equal((await stored()).revision,before.revision);
   await click('Применить версии книг','#modal');await page.waitForFunction(()=>!document.querySelector('#modal').open&&document.querySelector('#status').textContent.includes('Версии книг объединены'));
-  const received=await stored();assert.equal(received.revision,before.revision+1);assert.equal(received.bookLedger.deviceId,deviceId);assert.ok(!received.value.books.some(b=>b.id===bookId));assert.ok(received.bookLedger.entries.find(e=>e.id===bookId).deleted);
+  const received=await stored();assert.equal(received.revision,before.revision+1);assert.equal(received.bookLedger.deviceId,deviceId);assert.ok(!received.value.books.some(b=>b.id===bookId));assert.ok(received.bookLedger.entries.find(e=>e.id===bookId).deleted);assert.deepEqual(received.value.history,[...before.value.history,peerRead.value.history.at(-1)]);assert.deepEqual(received.value.results,before.value.results);
   await openSync(syncFile);await page.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Изменения: 0')&&document.querySelector('#modal-content').textContent.includes('Конфликты: 0'));await click('Готово','#modal');assert.equal((await stored()).revision,received.revision);
-  console.log('PASS encrypted version exchange across isolated browser contexts, deletion, canceled commit and stale replay');
+  const legacySync=path.join(dir,'legacy-v1.focussync');await fs.writeFile(legacySync,await encryptBookExchange(exported.books,testPassword));
+  await openSync(legacySync);await page.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Изменения: 0')&&document.querySelector('#modal-content').textContent.includes('Новые сеансы: 0'));await click('Готово','#modal');assert.equal((await stored()).revision,received.revision);
+  console.log('PASS encrypted v2 book/session exchange across isolated browser contexts, v1 compatibility, deletion, canceled commit and stale replay');
   const exact=await page.evaluate(async()=>{
    const {openStorage,readSnapshot,writeSnapshot}=await import('./storage.js');
    const {createBookLedger,projectBookRecords,planBookExchange}=await import('./book-ledger.js');
@@ -336,10 +345,22 @@ let browser;try{
     await writeSnapshot(b,{books:[],history:[]},2);
     const stale=await writeSnapshot(a,{books:plan.books,history:[]},2,options).then(()=>false,e=>e.name==='RevisionConflict');
     const latest=await readSnapshot(a);if(!stale||latest.revision!==3||latest.value.books.length!==0||latest.bookLedger.entries.length!==0)throw Error('Stale exchange committed');
+    const {planReadingExchange}=await import('./reading-exchange.js');
+    const session={sessionId:crypto.randomUUID(),title:'Synthetic session',mode:'Focus',totalWords:100,words:100,active:20000,wall:21000,pauses:0,rewinds:0,rests:0,initialWpm:300,finalWpm:300,speedChanged:false,actualWpm:300,date:1};
+    const incoming={format:'focus-reading-exchange',version:2,books:remote,sessions:[session]};
+    const reading=planReadingExchange(latest.bookLedger,[],[],3,incoming).resolve([]),readOptions={readingExchange:{incoming,choices:[]}};
+    if(await writeSnapshot(a,{books:reading.books,history:[]},3,readOptions).then(()=>true,()=>false))throw Error('Unreviewed session mutation accepted');
+    if(await writeSnapshot(a,{books:reading.books,history:reading.history,results:[{}]},3,readOptions).then(()=>true,()=>false))throw Error('Other domain mutation accepted');
+    if((await readSnapshot(a)).revision!==3)throw Error('Failed reading exchange changed revision');
+    await writeSnapshot(a,{books:reading.books,history:reading.history},3,readOptions);
+    const final=await readSnapshot(b);
+    if(final.revision!==4||final.bookLedger.revision!==4||final.value.history[0].sessionId!==session.sessionId||final.value.books[0].id!==item.id)throw Error('Reading exchange not atomic');
+    if(await writeSnapshot(b,{books:reading.books,history:reading.history},3,readOptions).then(()=>true,e=>e.name!=='RevisionConflict'))throw Error('Stale reading exchange accepted');
+
     return true;
    }finally{a.close();b.close();indexedDB.deleteDatabase(name)}
   });
-  assert.equal(exact,true);console.log('PASS versioned exchange rejects unreviewed content, non-book mutation and stale revision atomically');
+  assert.equal(exact,true);console.log('PASS v1/v2 exchange rejects unreviewed content, unrelated mutations and stale revisions atomically');
 
  }finally{await peerContext.close()}
 

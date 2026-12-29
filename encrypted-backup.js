@@ -1,7 +1,8 @@
+import {validateReadingExchange} from './reading-exchange.js';
 import {validateBookExchange} from './book-ledger.js';
 import {backupJson,WEB_BACKUP_LIMIT} from './storage.js';
 const encoder=new TextEncoder();
-const MAGIC=encoder.encode('FOCUSENC'),SYNC_MAGIC=encoder.encode('FOCUSSY1');
+const MAGIC=encoder.encode('FOCUSENC'),SYNC_MAGIC=encoder.encode('FOCUSSY1'),READING_MAGIC=encoder.encode('FOCUSSY2');
 export const HEADER_SIZE=48,TAG_SIZE=16,ITERATIONS=600000;
 export const ENCRYPTED_LIMIT=HEADER_SIZE+WEB_BACKUP_LIMIT+TAG_SIZE;
 const SYNC_LIMIT=24*1024*1024+1024*1024;
@@ -74,3 +75,15 @@ export const decryptBackup=async(input,password)=>decryptEnvelope(input,password
 const syncJson=value=>backupJson(validateBookExchange(value),SYNC_LIMIT);
 export const encryptBookExchange=async(value,password)=>encryptEnvelope(syncJson(value),password,SYNC_MAGIC);
 export const decryptBookExchange=async(input,password)=>decryptEnvelope(input,password,SYNC_MAGIC,SYNC_LIMIT,validateBookExchange);
+
+export const parseReadingHeader=input=>parseEnvelope(input,READING_MAGIC,SYNC_LIMIT);
+export const encryptReadingExchange=async(value,password)=>encryptEnvelope(backupJson(validateReadingExchange(value),SYNC_LIMIT),password,READING_MAGIC);
+export const decryptReadingExchange=async(input,password)=>decryptEnvelope(input,password,READING_MAGIC,SYNC_LIMIT,validateReadingExchange);
+export function parseAnySyncHeader(input){
+ const b=inputBytes(input);
+ return READING_MAGIC.every((n,i)=>n===b[i])?parseReadingHeader(input):parseSyncHeader(input);
+}
+export function decryptAnySync(input,password){
+ const b=inputBytes(input);
+ return READING_MAGIC.every((n,i)=>n===b[i])?decryptReadingExchange(input,password):decryptBookExchange(input,password);
+}
