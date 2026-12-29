@@ -1,0 +1,3 @@
+# Issue #15 — Beta 03 portable archive reconciliation
+2026-12-29. Baseline 0271a1edd46dd970be4ae64f654fce2e2cb02e76.
+Scope: explicit offline merge of full Web JSON/.focusenc, preview and local/incoming choice for mutable records. Immutable task/result/package identity conflict blocks; no inferred deletions. Legacy ordinary sessions have no stable IDs: exact-record multiset union (maximum multiplicity), not timestamp winner. No cross-device transport, account, server, tombstones, Android code or automatic synchronization. Preserve local-only UI state and fence commit via existing revision transaction. Test malformed and conflicting inputs, cancel, repeat, encrypted and plaintext flows.

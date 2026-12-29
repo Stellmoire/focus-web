@@ -4,3 +4,5 @@
 #status{pointer-events:none}
 footer{flex-wrap:wrap;align-items:center}
 #recover-save:not([hidden]){position:relative;z-index:11}
+
+.merge-details{max-height:18rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem;margin:.5rem 0}
