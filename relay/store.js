@@ -98,6 +98,7 @@ export function openRelayStore({file=null,initialize=false,now=Date.now}={}){
     const d=requireOwner(token);fail(isId(id)&&id!==d.id,400,'invalid_device');
     fail(run('DELETE FROM devices WHERE id=? AND role=\'device\'',id).changes===1,404,'unknown_device');
    }),
+   status:token=>tx(()=>{const d=auth(token),p=pin();return {deviceId:d.id,role:d.role,epoch:p.epoch,revision:p.revision}}),
    read:token=>tx(()=>{auth(token);return snapshot()}),
    preflight:(token,epoch,tag)=>tx(()=>{auth(token);cas(epoch,tag)}),
    write:(token,epoch,tag,bytes)=>tx(()=>{
