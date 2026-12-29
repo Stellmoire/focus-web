@@ -55,3 +55,7 @@ Optional IndexedDB receipt journal bound to enrolled local device and explicitly
 ## Beta 06b: isolated integrated FOCUS UI
 
 Explicit test-only same-origin mount of the actual FOCUS app, with network dialog for manual bearer login, vault confirmation, archive passphrase, review, conflict selection and confirmed sync. The app flushes before entering the dialog, freezes local writes/navigation, and reloads after local revision changes. The coordinator and durable receipt journal are reused unchanged. A real SQLite/HTTP two-profile Chromium test exercises cancellation, initial publication, inbound library, divergent notes, explicit choice and a lost actual HTTP receipt followed by reload/readback without retransmission. Public static PWA files and cache remain unchanged; no background requests or deployment.
+
+## Beta 06c: reproducible offline source package
+
+A deterministic allowlisted source archive with pinned vendor verification, per-file SHA256 manifest and independent archive SHA256. A local rehearsal starts the extracted reference and exercises real HTTP. Online SQLite backup of an active test vault and exclusive restore into a new private file preserve the snapshot and access state at backup time. No overwrite of active data; older restored grants remain a recovery risk. No production service entrypoint or enabled HTTPS configuration. The public PWA is unchanged.
