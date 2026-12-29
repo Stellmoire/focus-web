@@ -31,6 +31,7 @@ export function relayClient(endpoint,token){
  };
  const json=async res=>{try{check(res.headers.get('content-type')==='application/json','Invalid JSON response');return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await boundedBody(res,16384)))}catch(e){if(res.body&&!res.body.locked)await res.body.cancel().catch(()=>{});throw e}};
  return {
+  async status(){const d=await json(await request('/v1/status',{status:[200]}));check(isId(d.deviceId)&&isId(d.epoch)&&['owner','device'].includes(d.role)&&Number.isSafeInteger(d.revision)&&d.revision>=0,'Invalid relay status');return d},
   async invite(){const data=await json(await request('/v1/invites',{method:'POST',status:[201]}));check(isToken(data.invitation)&&Number.isSafeInteger(data.expiresAt),'Invalid invitation');return data},
   async enroll(){const data=await json(await request('/v1/enroll',{method:'POST',status:[201]}));check(isId(data.deviceId)&&isToken(data.token),'Invalid enrollment');return data},
   async devices(){return json(await request('/v1/devices',{status:[200]}))},

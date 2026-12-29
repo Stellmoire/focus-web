@@ -3,10 +3,13 @@ import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
 import {MAX_SNAPSHOT,validateCiphertext,etag} from './contract.js';
 import {openRelayStore,fail} from './store.js';
+import {focusTestAssets} from './focus-test-assets.js';
 const error=(status,code)=>Object.assign(Error(code),{status,code});
-export async function startReferenceRelay({now=Date.now,file=null,initialize=false,consoleUI=false}={}){
- if(typeof consoleUI!=='boolean')throw Error('Invalid console option');
+export async function startReferenceRelay({now=Date.now,file=null,initialize=false,consoleUI=false,focusUI=false}={}){
+ if(typeof consoleUI!=='boolean'||typeof focusUI!=='boolean')throw Error('Invalid console option');
  const assets=consoleUI?new Map([['/console/',['index.html','text/html; charset=utf-8']],['/console/app.js',['app.js','text/javascript; charset=utf-8']],['/console/style.css',['style.css','text/css; charset=utf-8']]].map(([path,[name,type]])=>[path,{type,bytes:readFileSync(new URL('./console/'+name,import.meta.url))}])):new Map();
+ if(focusUI)for(const [k,v] of focusTestAssets())assets.set(k,v);
+ const browserUI=consoleUI||focusUI;let dropReceipt=false;
  const store=openRelayStore({file,initialize,now});let uploads=0;
  const token=req=>/^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization??'')?.[1];
  const noBody=req=>fail(!req.headers['transfer-encoding']&&(req.headers['content-length']===undefined||req.headers['content-length']==='0'),400,'unexpected_body');
@@ -26,9 +29,9 @@ export async function startReferenceRelay({now=Date.now,file=null,initialize=fal
   try{
    // No browser CORS, proxies or non-loopback hosts in this reference.
    const host='127.0.0.1:'+server.address().port;
-   fail(req.headers.host===host&&(!req.headers.origin||consoleUI&&req.headers.origin==='http://'+host),403,'loopback_only');
-   if(consoleUI)fail(!req.headers['sec-fetch-site']||['same-origin','none'].includes(req.headers['sec-fetch-site']),403,'cross_origin');
-   res.setHeader('content-security-policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+   fail(req.headers.host===host&&(!req.headers.origin||browserUI&&req.headers.origin==='http://'+host),403,'loopback_only');
+   if(browserUI)fail(!req.headers['sec-fetch-site']||['same-origin','none'].includes(req.headers['sec-fetch-site']),403,'cross_origin');
+   res.setHeader('content-security-policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
    res.setHeader('referrer-policy','no-referrer');res.setHeader('x-frame-options','DENY');
    const method=req.method,path=req.url;
    if(method==='GET'&&assets.has(path)){
@@ -61,7 +64,7 @@ export async function startReferenceRelay({now=Date.now,file=null,initialize=fal
      const bytes=await readBody(req);
      try{validateCiphertext(bytes)}catch{throw error(400,'invalid_envelope')}
      // SQLite transaction rechecks authorization and CAS after reading.
-     const next=store.write(credential,epoch,tag,bytes);stamp(res,next);res.writeHead(204);return res.end();
+     const next=store.write(credential,epoch,tag,bytes);if(dropReceipt){dropReceipt=false;return res.destroy()}stamp(res,next);res.writeHead(204);return res.end();
     }finally{uploads--}
    }
    throw error(404,'unknown_route');
@@ -75,5 +78,5 @@ export async function startReferenceRelay({now=Date.now,file=null,initialize=fal
  // No CLI, no configuration to bind an external address, random port only.
  try{await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)})}
  catch(e){store.close();throw e}
- return {url:'http://127.0.0.1:'+server.address().port,owner:store.owner,close:()=>new Promise((resolve,reject)=>server.close(e=>{try{store.close();if(e)reject(e);else resolve()}catch(err){reject(err)}}))};
+ return {url:'http://127.0.0.1:'+server.address().port,owner:store.owner,...(focusUI?{dropNextReceipt:()=>{dropReceipt=true}}:{}),close:()=>new Promise((resolve,reject)=>server.close(e=>{try{store.close();if(e)reject(e);else resolve()}catch(err){reject(err)}}))};
 }
