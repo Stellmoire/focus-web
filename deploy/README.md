@@ -27,3 +27,7 @@ The service opens an existing database only and binds 127.0.0.1 on the supplied 
 - PASS (local): deterministic package, verified unpack, SQLite online backup and quarantined recovery, authenticated HTTPS API, trust rejection, concurrency, stale review and receipt recovery.
 - Pending: approved hosting/origin and actual certificate lifecycle, production service identity and isolation, independent security audit, real-device/browser TLS trust and UX, workload/performance acceptance, migration/re-enrollment plan, real deployment and rollback rehearsal. Public Pages remains offline-oriented.
 - No live deployment is authorized by this document. Do not copy test certificates or synthetic credentials into a real environment. The reference has only bounded connection/request limits, not a production internet rate limiter or multitenant service. No unattended automatic sync, durable credential recovery or archive passphrase rotation is implemented.
+
+## Consolidated local acceptance (RC2)
+
+See [docs/rc2.md](../docs/rc2.md) for the measured synthetic TLS workload and exact outstanding acceptance gates. This is a local candidate only. Browser TLS trust, physical devices, independent security review and approved production deployment remain unaccepted; no global trust changes or certificate verification bypass. Browser HTTP integration and separately verified Node TLS are distinct evidence.
