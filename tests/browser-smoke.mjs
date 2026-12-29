@@ -4,6 +4,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {epubFixture,docxFixture,zip} from './zip-fixtures.js';
+import {pdfFixture,protectedPdf,encryptedPdf} from './pdf-fixtures.js';
 import {tmpdir} from 'node:os';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 const atlasDir=process.env.FOCUS_ATLAS_DIR;if(!atlasDir)throw Error('Set FOCUS_ATLAS_DIR to an ATLAS checkout');
@@ -11,7 +12,7 @@ const {makeTask,blankClub,importFocus,addChapter,starter}=await import(pathToFil
 const require=createRequire(import.meta.url);
 const puppeteer=require(process.env.FOCUS_PUPPETEER||'puppeteer');
 const root=fileURLToPath(new URL('../',import.meta.url)).replace(/\/$/,'');const dir=await fs.mkdtemp(path.join(tmpdir(),'focus-web-smoke-'));
-const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.svg':'image/svg+xml'};
+const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.svg':'image/svg+xml'};
 const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');res.end(await fs.readFile(f))}catch{res.statusCode=404;res.end()}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base='http://127.0.0.1:'+server.address().port+'/focus-web/';
@@ -42,10 +43,23 @@ let browser;try{
  await upload(docx,'Тест DOCX');await contains('Автор DOCX');await bookClick('Тест DOCX','Подробнее');await modalContains('Конец');await click('Начало','#modal');await page.waitForFunction(()=>document.querySelector('#page')?.textContent.includes('Обычный текст.'));assert.equal(await page.$eval('#page',x=>x.textContent.includes('NO_DELETED')),false);assert.equal(await page.$eval('#page',x=>x.textContent.includes('Следующая строка.')),true);await click('← Выйти');await page.waitForSelector('main input[type=file]');await contains('Тест DOCX');console.log('PASS offline DOCX import, paragraphs, headings and deleted text exclusion');
  await upload(fb2,'Тест FB2');await upload(txt,'sample');console.log('PASS TXT and FB2 file import regression');
  await page.reload({waitUntil:'domcontentloaded'});await contains('Тест EPUB');await contains('Тест DOCX');await bookClick('Тест EPUB','Подробнее');await modalContains('Глава вторая');await click('Закрыть','#modal');console.log('PASS imported chapters persisted after reload');
+ const pdf=path.join(dir,'sample.pdf');await fs.writeFile(pdf,pdfFixture(['First page','','Third page']));
+ await upload(pdf,'Test PDF');await contains('Test Author');await bookClick('Test PDF','Подробнее');await modalContains('без текста: 1');await modalContains('Страница 3');await click('Страница 3','#modal');await page.waitForFunction(()=>document.querySelector('#page')?.textContent.startsWith('Third page'));await click('← Выйти');await page.waitForSelector('main input[type=file]');await contains('Test PDF');console.log('PASS offline PDF import, metadata, skipped pages confirmation and page navigation');
+ await page.reload({waitUntil:'domcontentloaded'});await contains('Test PDF');await bookClick('Test PDF','Подробнее');await modalContains('Страница 3');await click('Закрыть','#modal');console.log('PASS PDF pages persisted after reload');
  await page.setViewport({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);console.log('PASS mobile viewport overflow');assert.deepEqual(unexpectedRequests,[]);assert.deepEqual(errors,[]);console.log('PASS browser errors 0 and external HTTP requests 0');
  // A hostile archive is rejected at the file picker, with no partial book insertion.
  const invalid=path.join(dir,'malicious.epub');await fs.writeFile(invalid,zip([['../escape','x']]));
  const before=await page.$$eval('main h3',xs=>xs.length);await (await page.$('main input[type=file]')).uploadFile(invalid);
  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Небезопасный'));
  assert.equal(await page.$$eval('main h3',xs=>xs.length),before);console.log('PASS malformed ZIP rejected without library mutation');
+ const blank=path.join(dir,'blank.pdf');await fs.writeFile(blank,pdfFixture(['']));
+ await (await page.$('main input[type=file]')).uploadFile(blank);
+ await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('нет читаемого текстового слоя'));
+ assert.equal(await page.$$eval('main h3',xs=>xs.length),before);console.log('PASS textless PDF rejected without library mutation');
+ for(const [name,data,expected] of [['password.pdf',protectedPdf,'защищён паролем'],['encrypted.pdf',encryptedPdf,'Зашифрованные']]){
+  const file=path.join(dir,name);await fs.writeFile(file,data);await (await page.$('main input[type=file]')).uploadFile(file);
+  await page.waitForFunction(t=>document.querySelector('#status').textContent.toLowerCase().includes(t.toLowerCase()),{},expected==='Зашифрованные'?'зашифрованные':expected);
+  assert.equal(await page.$$eval('main h3',xs=>xs.length),before);
+ }
+ console.log('PASS password-protected and empty-password encrypted PDFs rejected');
 }finally{await browser?.close();await new Promise(r=>server.close(r));await fs.rm(dir,{recursive:true,force:true})}
