@@ -14,7 +14,7 @@ const puppeteer=require(process.env.FOCUS_PUPPETEER||'puppeteer');
 const root=fileURLToPath(new URL('../',import.meta.url)).replace(/\/$/,'');const dir=await fs.mkdtemp(path.join(tmpdir(),'focus-web-smoke-'));
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.svg':'image/svg+xml'};
 let nextRelease=false;
-const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-beta-02','focus-web-beta-03'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / β02','WEB / β03'));res.end(body)}catch{res.statusCode=404;res.end()}});
+const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-beta-03','focus-web-beta-04'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / β03','WEB / β04'));res.end(body)}catch{res.statusCode=404;res.end()}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base='http://127.0.0.1:'+server.address().port+'/focus-web/';
 let browser;try{
@@ -147,6 +147,35 @@ let browser;try{
  await contains('Test PDF');await page.reload({waitUntil:'domcontentloaded'});await contains('Test PDF');await click('Reading Lab','header');await bookClick('Flush smoke','Продолжить');await contains('Введи ответ');
  assert.equal(await page.$eval('main textarea',x=>x.value),'Сохранено при переходе');await click('← Сохранить и выйти');await contains('Flush smoke');
  console.log('PASS draft persisted on immediate navigation and reload');
+ // Merge portable snapshots without replacing unrelated local records.
+ await click('Библиотека','header');await click('Вставить текст');await fill('#modal input','Local only merge book');await fill('#modal textarea','Локальная книга для объединения.');await click('Сохранить','#modal');await contains('Local only merge book');
+ const other=structuredClone(decoded);
+ const existingBook=other.library.books.find(b=>b.title==='Test PDF');existingBook.notes='Заметка с другого устройства';
+ other.library.books.push({id:'c4c54098-14b6-4bdb-8301-14394f9bc874',title:'Incoming only merge book',text:'Текст с другого устройства.',words:4,pos:0,mode:'Immersion',notes:'',bookmarks:[]});
+ const mergePath=path.join(dir,'merge.json');await fs.writeFile(mergePath,JSON.stringify(other));
+ await click('Сервис','header');
+ const mergeUpload=async file=>{const sel=file.endsWith('.focusenc')?'main input[accept=".focusenc"]':'main input[accept=".json"]';const inputs=await page.$$(sel);assert.ok(inputs.length>=2);await inputs.at(-1).uploadFile(file)};
+ const mergeRev=await getRevision();await mergeUpload(mergePath);
+ await page.waitForFunction(()=>document.querySelector('#modal').open&&document.querySelector('#modal-content').textContent.includes('Предпросмотр объединения'));
+ const chooseAll=async()=>{const sels=await page.$$('#modal select');assert.ok(sels.length>0);for(const select of sels)await select.select('incoming')};
+ assert.equal(await page.$eval('#modal button.primary',b=>b.disabled),true);
+ await chooseAll();dismissNextConfirm=true;await click('Объединить данные','#modal');await page.waitForFunction(()=>document.querySelector('#merge-message').textContent.includes('отменено'));assert.equal(await getRevision(),mergeRev);
+ await click('Закрыть','#modal');await page.waitForFunction(()=>!document.querySelector('#modal').open);
+ await mergeUpload(mergePath);await page.waitForFunction(()=>document.querySelector('#modal').open&&document.querySelector('#modal-content').textContent.includes('Предпросмотр объединения'));await chooseAll();await click('Объединить данные','#modal');await page.waitForFunction(()=>!document.querySelector('#modal').open&&document.querySelector('#status').textContent.includes('Копии объединены'));
+ assert.equal(await getRevision(),mergeRev+1);
+ const mergedState=await page.evaluate(async()=>{const {openStorage,readSnapshot}=await import('./storage.js');const db=await openStorage();try{return (await readSnapshot(db)).value}finally{db.close()}});
+ assert.ok(mergedState.books.some(b=>b.title==='Local only merge book'));assert.ok(mergedState.books.some(b=>b.title==='Incoming only merge book'));assert.equal(mergedState.books.find(b=>b.title==='Test PDF').notes,'Заметка с другого устройства');
+ assert.ok(mergedState.tasks.some(t=>t.id==='native-smoke'));assert.equal(mergedState.profiles.fiction.wpm,325);
+ // The same snapshot in encrypted form: all selected versions now match; no repeated additions.
+ const {encryptBackup}=await import('../encrypted-backup.js');
+ const encMergePath=path.join(dir,'merge.focusenc');await fs.writeFile(encMergePath,await encryptBackup(other,testPassword));
+ await mergeUpload(encMergePath);await page.waitForSelector('#encrypted-password');await fill('#encrypted-password',testPassword);await click('Расшифровать и проверить','#modal');await page.waitForFunction(()=>document.querySelector('#modal').open&&document.querySelector('#modal-content').textContent.includes('Предпросмотр объединения'));
+ assert.ok(await page.$eval('#modal-content',e=>e.textContent.includes('Конфликты: 0')));assert.equal(await page.$$eval('#modal .metric',es=>es.every(e=>e.textContent==='+0')),true);
+ await click('Объединить данные','#modal');await page.waitForFunction(()=>!document.querySelector('#modal').open&&document.querySelector('#status').textContent.includes('Копии объединены'));
+ const repeated=await page.evaluate(async()=>{const {openStorage,readSnapshot}=await import('./storage.js');const db=await openStorage();try{return (await readSnapshot(db)).value}finally{db.close()}});
+ assert.equal(repeated.books.length,mergedState.books.length);assert.equal(repeated.results.length,mergedState.results.length);assert.equal(repeated.history.length,mergedState.history.length);
+ console.log('PASS offline plain/encrypted merge preview, explicit choice, canceled commit and repeated merge');
+
  await click('Библиотека','header');await contains('Test PDF');
  await page.setViewport({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);console.log('PASS mobile viewport overflow');assert.deepEqual(unexpectedRequests,[]);assert.deepEqual(errors,[]);console.log('PASS browser errors 0 and external HTTP requests 0');
  // A hostile archive is rejected at the file picker, with no partial book insertion.
@@ -179,10 +208,10 @@ let browser;try{
  });
  assert.equal(refused,false);await second.close();
  await click('Сервис','header');await click('Проверить обновления');
- await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / β03');
+ await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / β04');
  await page.waitForFunction(()=>document.querySelector('#save-status')?.textContent==='Сохранено локально');
  const keys=await page.evaluate(()=>caches.keys());
- assert.ok(keys.includes('focus-web-beta-03'));assert.ok(!keys.includes('focus-web-beta-02'));assert.ok(keys.includes('atlas-foreign-test'));
+ assert.ok(keys.includes('focus-web-beta-04'));assert.ok(!keys.includes('focus-web-beta-03'));assert.ok(keys.includes('atlas-foreign-test'));
  await page.setOfflineMode(true);await page.reload({waitUntil:'domcontentloaded'});await click('Библиотека','header');await contains('Test PDF');
  console.log('PASS scoped service worker activation guard, saved update, foreign cache preservation and offline data');
  // Simulate a browser without Web Locks. A stale UI is fenced at the DB, not merely by navigation.

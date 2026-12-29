@@ -1,3 +1,4 @@
+import {planMerge} from './portable-merge.js';
 import {encryptBackup,decryptBackup,parseHeader,ENCRYPTED_LIMIT} from './encrypted-backup.js';
 import {scan,duration,pageEnd,previousSentence,validateTask,makeResult,validateBackup,delayedTask,uuid} from './core.js';
 import {importEpub,importDocx,parseXml,MAX_SOURCE} from './book-import.js';
@@ -249,8 +250,42 @@ async function checkUpdate(){
  try{await accepted;notice('Обновление активируется…',true)}catch(e){updating=false;main.inert=false;document.querySelector('header').inert=false;throw e}finally{channel.port1.close()}
 }
 navigator.serviceWorker?.addEventListener('controllerchange',()=>{if(updating){if(!dirty&&!readOnly)location.reload();else{updating=false;main.inert=false;document.querySelector('header').inert=false;notice('Обновление применено. Сохрани данные перед перезагрузкой.',true)}}});
+function portableMergeDialog(raw){
+ if(screen!=='settings'||readOnly||updating||dirty||reader)throw Error('Сначала сохрани данные и открой Сервис.');
+ const base=structuredClone(webBackup()),baseRevision=revision,baseGeneration=writeGeneration;
+ const plan=planMerge(base,raw),choices=Object.create(null),controls=[];
+ const labels={books:'Книги',history:'Сеансы',tasks:'Задания',results:'Отчёты',drafts:'Черновики',coachMeta:'Самооценки',packageMap:'Связи пакетов',dictionary:'Словарь'};
+ const summary=h('div',{class:'grid'},Object.entries(plan.added).map(([k,n])=>card(h('div',{class:'metric'},'+'+n),p(labels[k]))));
+ const message=h('p',{id:'merge-message',role:'status','aria-live':'polite',class:'muted'});
+ const apply=btn('Объединить данные',async()=>{
+  if(apply.disabled)return;
+  apply.disabled=true;
+  const close=$('#modal-close');close.disabled=true;const cancel=e=>e.preventDefault();modal.addEventListener('cancel',cancel);
+  try{
+   await flush();
+   if(!modal.open||!mc.contains(apply)||screen!=='settings'||readOnly||updating||dirty||revision!==baseRevision||writeGeneration!==baseGeneration)throw Error('Локальные данные изменились. Открой архив заново.');
+   const merged=plan.resolve(choices),next={...state,...merged};
+   // Enforce all existing portable archive limits before committing.
+   const portable=webBackup(next);
+   backupJson(portable.library);backupJson({tasks:portable.tasks,drafts:portable.drafts,results:portable.results,coachMeta:portable.coachMeta,packageMap:portable.packageMap});backupJson(portable,WEB_BACKUP_LIMIT);
+   if(!confirm('Применить объединение? Выбранные версии заменят только конфликтующие записи. Отсутствующие записи не удаляются.')){message.textContent='Объединение отменено.';return}
+   const previous=state;state=next;try{await save()}catch(e){state=previous;throw e}
+   modal.close();render();notice('Копии объединены');
+  }catch(e){message.textContent=e?.message||'Не удалось объединить копии.'}
+  finally{modal.removeEventListener('cancel',cancel);close.disabled=false;apply.disabled=controls.some(c=>!c.value)}
+ },'primary',plan.conflicts.length>0);
+ const conflictCards=plan.conflicts.map(c=>{
+  const sel=select([['','Выбери версию'],['local','Оставить локальную'],['incoming','Взять из архива']],'');
+  sel.id=c.id;controls.push(sel);
+  sel.addEventListener('change',()=>{if(sel.value)choices[c.id]=sel.value;else delete choices[c.id];apply.disabled=controls.some(x=>!x.value)});
+  const details=(title,data)=>h('details',{},h('summary',{},title),h('pre',{class:'merge-details'},JSON.stringify(data,null,2)));
+  return card(h('h3',{},c.label),details('Локальная версия',c.local),details('Версия из архива',c.incoming),field('Какую запись сохранить?',sel));
+ });
+ showModal(h('h2',{},'Предпросмотр объединения'),p('Новые записи будут добавлены. Отсутствующие в архиве записи не удаляются. Для конфликтов выбери одну версию целиком; заметки и ответы внутри записи автоматически не склеиваются.'),summary,h('h3',{},'Конфликты: '+plan.conflicts.length),conflictCards.length?conflictCards:p('Нет конфликтов.'),p('Обычные сеансы старого формата не имеют ID: полностью совпадающие записи учитываются по максимальному числу повторений. При несовпадающих данных сеансы могут дублироваться.'),message,apply);
+}
+async function previewPortableMerge(raw){await flush();portableMergeDialog(raw)}
 function encryptedBackupDialog(mode,buffer=null){
- const importing=mode==='import';
+ const importing=mode==='import'||mode==='merge',merging=mode==='merge';
  if(!globalThis.crypto?.subtle)throw Error('Для защищённых копий нужен HTTPS и Web Crypto.');
  if(importing)parseHeader(buffer);
  if(screen!=='settings'||readOnly||updating)throw Error('Открой Сервис в активной вкладке.');
@@ -274,6 +309,10 @@ function encryptedBackupDialog(mode,buffer=null){
    if(importing){
     const value=await decryptBackup(buffer,secret);secret='';
     if(!modal.open||!mc.contains(action)||screen!=='settings'||readOnly)throw Error('Действие отменено.');
+    if(merging){
+     // Validate and render the preview in the same modal; clean up this password dialog first.
+     cleanup();modal.removeEventListener('close',cleanup);portableMergeDialog(value);return;
+    }
     const restored=await restore(value);
     if(restored){modal.close()}else{message.textContent='Восстановление отменено. Данные не изменены.'}
    }else{
@@ -287,14 +326,14 @@ function encryptedBackupDialog(mode,buffer=null){
  },'primary');
  modal.addEventListener('cancel',cancel);modal.addEventListener('close',cleanup,{once:true});
  showModal(h('h2',{},importing?'Открыть защищённую копию':'Защищённая копия Web'),
-  p(importing?'После проверки пароля и содержимого потребуется отдельное подтверждение замены локальных данных.':'Книги, задания, история, черновики и настройки шифруются на этом устройстве. Пароль не сохраняется. Без него восстановление невозможно.'),
+  p(merging?'После проверки пароля откроется предпросмотр объединения.':importing?'После проверки пароля и содержимого потребуется отдельное подтверждение замены локальных данных.':'Книги, задания, история, черновики и настройки шифруются на этом устройстве. Пароль не сохраняется. Без него восстановление невозможно.'),
   p('Используй длинную уникальную парольную фразу (минимум 12 символов). Сохрани её отдельно.'),
   field('Пароль',password),repeat?field('Повтори пароль',repeat):null,message,action);
  password.focus();
 }
 function settings(){const current=profile(),sel=select([['classic','Classic'],['fiction','Fiction'],['study','Study']],state.profile),speed=h('input',{type:'number',min:200,max:550,step:25,value:current.wpm}),font=h('input',{type:'number',min:15,max:28,value:current.font}),strength=h('input',{type:'number',min:0,max:200,value:current.strength}),pageSize=h('input',{type:'number',min:40,max:200,value:current.pageSize}),theme=select([['dark','Графит'],['black','Чёрный'],['paper','Бумага']],current.theme),rest=h('input',{type:'checkbox',checked:current.rest});
  sel.addEventListener('change',async()=>{state.profile=sel.value;await save();render()});const install=h('button',{type:'button',hidden:typeof navigator.install!=='function',onclick:async()=>{try{await navigator.install();notice('Приложение установлено или открыто')}catch(e){notice(e.name==='AbortError'?'Установка отменена':'Не удалось начать установку')}}},'Установить приложение');
- paint(...title('Сервис','Управление чтением, резервными копиями и офлайн-режимом.'),card(h('h2',{},'Профили чтения'),field('Профиль',sel),h('div',{class:'grid'},field('Темп, слов/мин',speed),field('Размер текста, px',font),field('Адаптация, 0–200%',strength),field('Слов на странице',pageSize),field('Тема',theme)),h('label',{class:'row'},rest,'Перерыв 15 секунд примерно каждые 2 минуты на границе абзаца'),btn('Сохранить профиль',async()=>{for(const x of [speed,font,strength,pageSize])if(!x.checkValidity()||x.value==='')throw Error('Проверь настройки');state.profiles[state.profile]=cleanProfile({wpm:+speed.value,font:+font.value,strength:+strength.value,pageSize:+pageSize.value,theme:theme.value,rest:rest.checked},current);await save();notice('Профиль сохранён')},'primary')),h('div',{class:'grid'},card(h('h2',{},'Резервная копия'),p('Скачивай регулярно: данные браузера могут быть удалены. JSON не зашифрован. Для приватного переноса выбери защищённую копию.'),btn('Полная копия Web',()=>download('FOCUS-web-backup.json',webBackup()),'primary'),btn('Копия библиотеки (Android v1)',()=>download('FOCUS-backup.json',libraryBackup())),filePicker('Восстановить копию','.json',txt=>restore(JSON.parse(txt)),WEB_BACKUP_LIMIT),nativeLabControls(),btn('Защищённая копия Web',()=>encryptedBackupDialog('export'),'primary'),filePicker('Открыть защищённую копию','.focusenc',buffer=>encryptedBackupDialog('import',buffer),ENCRYPTED_LIMIT,true)),card(h('h2',{},'Словарь'),p('Слова и определения хранятся на устройстве.'),btn('Открыть словарь',()=>dictionary())),card(h('h2',{},'Установка'),p('В Chrome или Edge открой меню браузера → Установить приложение. На iOS — Поделиться → На экран «Домой». Если установка недоступна, читай в обычной вкладке.'),install,btn('Запросить постоянное хранилище',async()=>{const ok=await navigator.storage?.persist?.();notice(ok?'Браузер разрешил постоянное хранилище':'Браузер не гарантирует хранение; делай копии')}),btn('Проверить обновления',checkUpdate))),p('Beta 02: защищённые переносимые копии Web. Автоматическая синхронизация, OCR и фоновые уведомления пока не поддержаны.','warning'))}
+ paint(...title('Сервис','Управление чтением, резервными копиями и офлайн-режимом.'),card(h('h2',{},'Профили чтения'),field('Профиль',sel),h('div',{class:'grid'},field('Темп, слов/мин',speed),field('Размер текста, px',font),field('Адаптация, 0–200%',strength),field('Слов на странице',pageSize),field('Тема',theme)),h('label',{class:'row'},rest,'Перерыв 15 секунд примерно каждые 2 минуты на границе абзаца'),btn('Сохранить профиль',async()=>{for(const x of [speed,font,strength,pageSize])if(!x.checkValidity()||x.value==='')throw Error('Проверь настройки');state.profiles[state.profile]=cleanProfile({wpm:+speed.value,font:+font.value,strength:+strength.value,pageSize:+pageSize.value,theme:theme.value,rest:rest.checked},current);await save();notice('Профиль сохранён')},'primary')),h('div',{class:'grid'},card(h('h2',{},'Резервная копия'),p('Скачивай регулярно: данные браузера могут быть удалены. JSON не зашифрован. Для приватного переноса выбери защищённую копию.'),btn('Полная копия Web',()=>download('FOCUS-web-backup.json',webBackup()),'primary'),btn('Копия библиотеки (Android v1)',()=>download('FOCUS-backup.json',libraryBackup())),filePicker('Восстановить копию','.json',txt=>restore(JSON.parse(txt)),WEB_BACKUP_LIMIT),nativeLabControls(),btn('Защищённая копия Web',()=>encryptedBackupDialog('export'),'primary'),filePicker('Открыть защищённую копию','.focusenc',buffer=>encryptedBackupDialog('import',buffer),ENCRYPTED_LIMIT,true),h('h3',{},'Перенос между устройствами'),p('Объединение не заменяет всю библиотеку. Сначала покажу новые записи и конфликты.'),filePicker('Объединить копию Web','.json',txt=>previewPortableMerge(JSON.parse(txt)),WEB_BACKUP_LIMIT),filePicker('Объединить защищённую копию','.focusenc',buffer=>encryptedBackupDialog('merge',buffer),ENCRYPTED_LIMIT,true)),card(h('h2',{},'Словарь'),p('Слова и определения хранятся на устройстве.'),btn('Открыть словарь',()=>dictionary())),card(h('h2',{},'Установка'),p('В Chrome или Edge открой меню браузера → Установить приложение. На iOS — Поделиться → На экран «Домой». Если установка недоступна, читай в обычной вкладке.'),install,btn('Запросить постоянное хранилище',async()=>{const ok=await navigator.storage?.persist?.();notice(ok?'Браузер разрешил постоянное хранилище':'Браузер не гарантирует хранение; делай копии')}),btn('Проверить обновления',checkUpdate))),p('Beta 03: объединение переносимых копий с разрешением конфликтов. Автоматическая синхронизация, OCR и фоновые уведомления пока не поддержаны.','warning'))}
 const dkey=t=>'task:'+t.id;
 async function init(){
  if(navigator.locks){const acquired=await new Promise((resolve,reject)=>navigator.locks.request('focus-web-v1-write',{ifAvailable:true},lock=>{if(!lock){resolve(false);return}resolve(true);return new Promise(r=>lockRelease=r)}).catch(reject));if(!acquired){readOnly=true;saveStatus.textContent='Другая вкладка открыта';paint(...title('FOCUS уже открыт','Для защиты библиотеки закрой другую вкладку FOCUS, затем обнови эту.'),btn('Обновить',()=>location.reload()));return}}

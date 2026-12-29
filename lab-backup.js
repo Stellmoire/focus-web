@@ -196,3 +196,22 @@ export function exportLabBackup(local){
  const parentIds=new Set();for(const t of tasks)if(t.parentResultId){check(!parentIds.has(t.parentResultId),'Дублирующееся отложенное задание');parentIds.add(t.parentResultId)}
  const backup={format:'focus-lab-backup',version:1,packages,state,results,coachMeta};bounded(backup);return {backup,packageMap};
 }
+
+export function validateWebDraft(t,d){
+ check(isObject(d)&&['reading','questions'].includes(d.phase)&&Array.isArray(d.answers)&&int(d.position,0,scan(t.text).length)&&isObject(d.reading),'Некорректный черновик Web');
+ if(d.phase==='reading')check(!d.answers.length&&!d.current,'Ответы в черновике чтения');
+ else{
+  check(d.answers.length<=t.questions.length,'Некорректный индекс');
+  const q=t.questions[d.answers.length],c=d.current;
+  if(c!==undefined){
+   check(q&&isObject(c),'Некорректный текущий ответ');
+   if(q.type==='open'){
+    check(Object.keys(c).every(k=>['answer','partial'].includes(k))&&(!('answer'in c)||text(c.answer,20000))&&(!('partial'in c)||typeof c.partial==='boolean'),'Некорректный открытый ответ');
+   }else{
+    check(Object.keys(c).every(k=>['selected','confidence'].includes(k))&&(!('selected'in c)||c.selected===null||int(c.selected,q.type==='choice'?-1:0,q.options.length-1)),'Некорректный вариант');
+    check(!('confidence'in c)||c.confidence===null||q.type==='choice'&&int(c.confidence,0,3),'Некорректная уверенность');
+   }
+  }
+ }
+ encodeDraft(t,d);return d;
+}
