@@ -13,7 +13,8 @@ const require=createRequire(import.meta.url);
 const puppeteer=require(process.env.FOCUS_PUPPETEER||'puppeteer');
 const root=fileURLToPath(new URL('../',import.meta.url)).replace(/\/$/,'');const dir=await fs.mkdtemp(path.join(tmpdir(),'focus-web-smoke-'));
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.svg':'image/svg+xml'};
-const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');res.end(await fs.readFile(f))}catch{res.statusCode=404;res.end()}});
+let nextRelease=false;
+const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-beta-01','focus-web-beta-02'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / β01','WEB / β02'));res.end(body)}catch{res.statusCode=404;res.end()}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base='http://127.0.0.1:'+server.address().port+'/focus-web/';
 let browser;try{
@@ -90,6 +91,34 @@ let browser;try{
  // Chromium may suffix duplicate download names; first download remains available.
  await page.waitForFunction(()=>document.querySelector('main').textContent.includes('Android draft smoke'));
  await click('Библиотека','header');await contains('Test PDF');
+ // Real IndexedDB compare-and-swap, including the Alpha main-only schema.
+ const durability=await page.evaluate(async()=>{
+  const {openStorage,readSnapshot,writeSnapshot}=await import('./storage.js');
+  const dbName='focus-test-revision-'+crypto.randomUUID(),a=await openStorage(dbName),b=await openStorage(dbName);
+  try{
+   await new Promise((resolve,reject)=>{const tx=a.transaction('state','readwrite');tx.objectStore('state').put({title:'legacy'},'main');tx.oncomplete=resolve;tx.onabort=reject});
+   const before=await readSnapshot(a);if(before.revision!==0||before.value.title!=='legacy')throw Error('Legacy read failed');
+   const [x,y]=await Promise.allSettled([writeSnapshot(a,{title:'A'},0),writeSnapshot(b,{title:'B'},0)]);
+   const winner=x.status==='fulfilled'?'A':'B',loser=x.status==='fulfilled'?y:x;
+   if(loser.status!=='rejected'||loser.reason.name!=='RevisionConflict')throw Error('CAS failed');
+   const after=await readSnapshot(b);if(after.revision!==1||after.value.title!==winner)throw Error('Lost committed data');
+   await writeSnapshot(b,{title:'next'},1);const next=await readSnapshot(a);
+   if(next.revision!==2||next.value.title!=='next')throw Error('Revision did not advance');
+   return true;
+  }finally{a.close();b.close();indexedDB.deleteDatabase(dbName)}
+ });
+ assert.equal(durability,true);console.log('PASS real IndexedDB legacy migration and competing transaction fencing');
+ await page.waitForFunction(()=>document.querySelector('#save-status')?.textContent==='Сохранено локально');
+ console.log('PASS durable save indicator');
+ // Navigation flushes a not-yet-submitted question draft before the debounce timer.
+ await click('Reading Lab','header');await click('Вставить JSON');
+ const flushTask={format:'focus-lab',version:1,id:'flush-smoke',title:'Flush smoke',text:'',recallPolicy:'none',questions:[{id:'q',type:'open',prompt:'Введи ответ'}]};
+ await fill('#modal textarea',JSON.stringify(flushTask));await click('Импортировать','#modal');await contains('Flush smoke');await bookClick('Flush smoke','Начать');await contains('Введи ответ');
+ await page.evaluate(()=>{const t=document.querySelector('main textarea');t.value='Сохранено при переходе';t.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('header [data-nav=library]').click()});
+ await contains('Test PDF');await page.reload({waitUntil:'domcontentloaded'});await contains('Test PDF');await click('Reading Lab','header');await bookClick('Flush smoke','Продолжить');await contains('Введи ответ');
+ assert.equal(await page.$eval('main textarea',x=>x.value),'Сохранено при переходе');await click('← Сохранить и выйти');await contains('Flush smoke');
+ console.log('PASS draft persisted on immediate navigation and reload');
+ await click('Библиотека','header');await contains('Test PDF');
  await page.setViewport({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);console.log('PASS mobile viewport overflow');assert.deepEqual(unexpectedRequests,[]);assert.deepEqual(errors,[]);console.log('PASS browser errors 0 and external HTTP requests 0');
  // A hostile archive is rejected at the file picker, with no partial book insertion.
  const invalid=path.join(dir,'malicious.epub');await fs.writeFile(invalid,zip([['../escape','x']]));
@@ -106,4 +135,49 @@ let browser;try{
   assert.equal(await page.$$eval('main h3',xs=>xs.length),before);
  }
  console.log('PASS password-protected and empty-password encrypted PDFs rejected');
+ // Update lifecycle: second scoped client prevents manual activation, even if it is read-only.
+ await page.setOfflineMode(false);
+ await page.evaluate(async()=>{await caches.open('atlas-foreign-test');await navigator.serviceWorker.ready});
+ const second=await browser.newPage();await second.goto(base,{waitUntil:'domcontentloaded'});
+ await second.waitForFunction(()=>document.querySelector('main').textContent.includes('FOCUS уже открыт'));
+ nextRelease=true;
+ await page.evaluate(async()=>{const reg=await navigator.serviceWorker.getRegistration();await reg.update()});
+ await page.waitForFunction(async()=>!!(await navigator.serviceWorker.getRegistration())?.waiting);
+ const refused=await page.evaluate(async()=>{
+  const reg=await navigator.serviceWorker.getRegistration(),ch=new MessageChannel();
+  const response=new Promise(resolve=>ch.port1.onmessage=e=>resolve(e.data.ok));
+  reg.waiting.postMessage({type:'FOCUS_ACTIVATE'},[ch.port2]);return await response;
+ });
+ assert.equal(refused,false);await second.close();
+ await click('Сервис','header');await click('Проверить обновления');
+ await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / β02');
+ await page.waitForFunction(()=>document.querySelector('#save-status')?.textContent==='Сохранено локально');
+ const keys=await page.evaluate(()=>caches.keys());
+ assert.ok(keys.includes('focus-web-beta-02'));assert.ok(!keys.includes('focus-web-beta-01'));assert.ok(keys.includes('atlas-foreign-test'));
+ await page.setOfflineMode(true);await page.reload({waitUntil:'domcontentloaded'});await click('Библиотека','header');await contains('Test PDF');
+ console.log('PASS scoped service worker activation guard, saved update, foreign cache preservation and offline data');
+ // Simulate a browser without Web Locks. A stale UI is fenced at the DB, not merely by navigation.
+ const stale=await browser.newPage();await stale.evaluateOnNewDocument(()=>Object.defineProperty(navigator,'locks',{value:undefined,configurable:true}));
+ await stale.goto(base+'#library',{waitUntil:'domcontentloaded'});
+ await stale.waitForFunction(()=>document.querySelector('#save-status')?.textContent==='Сохранено локально');
+ await click('Вставить текст');await fill('#modal input','Committed newer book');await fill('#modal textarea','Новый текст из первой вкладки.');await click('Сохранить','#modal');await contains('Committed newer book');
+ await stale.evaluate(()=>[...document.querySelectorAll('main button')].find(x=>x.textContent==='Вставить текст').click());
+ await stale.waitForSelector('#modal input');await stale.$eval('#modal input',x=>{x.value='Stale book';x.dispatchEvent(new Event('input',{bubbles:true}))});
+ await stale.$eval('#modal textarea',x=>{x.value='Устаревший текст.';x.dispatchEvent(new Event('input',{bubbles:true}))});
+ await stale.evaluate(()=>[...document.querySelectorAll('#modal button')].find(x=>x.textContent==='Сохранить').click());
+ await stale.waitForFunction(()=>document.querySelector('#save-status')?.textContent==='Запись заблокирована');
+ assert.equal(await stale.$eval('#recover-save',x=>x.hidden),false);
+ const staleCdp=await stale.createCDPSession();await staleCdp.send('Page.setDownloadBehavior',{behavior:'allow',downloadPath:dir});
+ await stale.click('#recover-save');await stale.waitForFunction(()=>document.querySelector('#modal').open&&document.querySelector('#modal-content').textContent.includes('Защита локальных данных'));
+ await stale.evaluate(()=>[...document.querySelectorAll('#modal button')].find(x=>x.textContent==='Скачать копию Web').click());
+ const recovery=path.join(dir,'FOCUS-recovery.json');for(let i=0;i<50;i++){if(await fs.stat(recovery).then(()=>true).catch(()=>false))break;await new Promise(r=>setTimeout(r,100))}
+ const recovered=JSON.parse(await fs.readFile(recovery,'utf8'));assert.ok(recovered.library.books.some(b=>b.title==='Stale book'));
+
+ const committed=await page.evaluate(async()=>{const {openStorage,readSnapshot}=await import('./storage.js');const db=await openStorage();try{return (await readSnapshot(db)).value.books.map(b=>b.title)}finally{db.close()}});
+ assert.ok(committed.includes('Committed newer book'));assert.ok(!committed.includes('Stale book'));
+ // Close the isolated test tab without triggering a pending unload confirmation.
+ await stale.close({runBeforeUnload:false});
+ console.log('PASS stale application tab without Web Locks blocked; committed book retained and rejected snapshot exported');
+
+
 }finally{await browser?.close();await new Promise(r=>server.close(r));await fs.rm(dir,{recursive:true,force:true})}
