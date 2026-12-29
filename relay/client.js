@@ -22,7 +22,7 @@ async function boundedBody(res,limit){
 }
 export function relayClient(endpoint,token){
  const url=new URL(endpoint);
- check(url.protocol==='http:'&&url.hostname==='127.0.0.1'&&url.port&&url.pathname==='/'&&!url.search&&!url.hash&&!url.username&&!url.password,'Only explicit loopback reference endpoint supported');
+ check(['http:','https:'].includes(url.protocol)&&url.hostname==='127.0.0.1'&&url.port&&url.pathname==='/'&&!url.search&&!url.hash&&!url.username&&!url.password,'Only explicit loopback reference endpoint supported');
  check(isToken(token),'Invalid relay credential');
  const request=async(path,{method='GET',headers={},body,status}={})=>{
   const res=await fetch(url.origin+path,{method,headers:{authorization:'Bearer '+token,...headers},body,redirect:'error',cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(20000)});
