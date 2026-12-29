@@ -331,6 +331,8 @@ let browser;try{
   const legacySync=path.join(dir,'legacy-v1.focussync');await fs.writeFile(legacySync,await encryptBookExchange(exported.books,testPassword));
   await openSync(legacySync);await page.waitForFunction(()=>document.querySelector('#modal-content').textContent.includes('Изменения: 0')&&document.querySelector('#modal-content').textContent.includes('Новые сеансы: 0'));await click('Готово','#modal');assert.equal((await stored()).revision,received.revision);
   console.log('PASS encrypted v3 full-domain exchange across isolated browser contexts, v1/v2 compatibility, profile choice, deletion, canceled commit and stale replay');
+  // Load the source-only adapter from the local test server, not the public offline cache.
+  await page.setOfflineMode(false);
   const exact=await page.evaluate(async()=>{
    const {openStorage,readSnapshot,writeSnapshot}=await import('./storage.js');
    const {createBookLedger,projectBookRecords,planBookExchange}=await import('./book-ledger.js');
@@ -376,12 +378,32 @@ let browser;try{
     const v3final=await readSnapshot(b);
     if(v3final.revision!==6||v3final.bookLedger.revision!==6||v3final.value.dictionary[0].term!=='Word'||v3final.value.profiles.classic.wpm!==375)throw Error('Full exchange not atomic');
     if(await writeSnapshot(b,v3result.state,5,v3opts).then(()=>true,e=>e.name!=='RevisionConflict'))throw Error('Stale full exchange accepted');
+    const {createSyncCycle,indexedDbSyncAdapter}=await import('./relay/sync-cycle.js');
+    const {encryptFullExchange}=await import('./encrypted-backup.js');
+    const remotePacket=projectFullExchange(v3final.bookLedger,v3final.value,6);
+    remotePacket.domains.dictionary.push({term:'Second',label:'Second',definition:'Synthetic'});
+    const pw='synthetic IndexedDB sync passphrase',bytes=await encryptFullExchange(remotePacket,pw);
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+    const pin={epoch:crypto.randomUUID(),revision:1,digest};
+    let writes=0;
+    const syncRemote={read:async()=>({pin,bytes}),write:async()=>{writes++;throw Error('Unexpected publication')}};
+    const coordinator=createSyncCycle({local:indexedDbSyncAdapter(a),remote:syncRemote});
+    const preview=await coordinator.prepare(pw);
+    if(preview.domainAdded.dictionary!==1)throw Error('Missing dictionary preview');
+    const result=await coordinator.apply(preview.ticket,{confirm:true,password:pw});
+    const synced=await readSnapshot(b);
+    if(result.status!=='unchanged'||!result.localApplied||synced.revision!==7||synced.bookLedger.revision!==7||synced.value.dictionary.length!==2||writes!==0)throw Error('IndexedDB sync adapter not atomic');
+    const stalePreview=await coordinator.prepare(pw);
+    await writeSnapshot(b,synced.value,7);
+    if(await coordinator.apply(stalePreview.ticket,{confirm:true,password:pw}).then(()=>true,e=>!e.message.includes('Local review is stale')))throw Error('Stale reviewed sync accepted');
+
 
 
     return true;
    }finally{a.close();b.close();indexedDB.deleteDatabase(name)}
   });
-  assert.equal(exact,true);console.log('PASS v1/v2/v3 exchange rejects unreviewed content, unrelated mutations and stale revisions atomically');
+  await page.setOfflineMode(true);
+  assert.equal(exact,true);console.log('PASS v1/v2/v3 exchange and reviewed sync IndexedDB adapter: atomic commits, stale review refusal');
 
  }finally{await peerContext.close()}
 
