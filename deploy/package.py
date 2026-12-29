@@ -15,11 +15,11 @@ FILES = """
 app.js index.html style.css icon.svg icon-192.png icon-512.png manifest.webmanifest
 core.js book-import.js pdf-import.js coach.js lab-backup.js storage.js backup-limits.js
 encrypted-backup.js portable-merge.js sync-records.js book-ledger.js reading-exchange.js full-exchange.js
-package.json README.md docs/relay-api.md docs/sync-design.md docs/beta-06c.md docs/beta-06d.md
+package.json README.md docs/relay-api.md docs/sync-design.md docs/beta-06c.md docs/beta-06d.md docs/rc1.md
 relay/client.js relay/contract.js relay/store.js relay/reference.js relay/sync-cycle.js
 relay/receipt-journal.js relay/focus-test-assets.js relay/focus-test-hook.js relay/focus-ui.js
 relay/console/index.html relay/console/style.css relay/console/app.js
-deploy/package.py deploy/backup.mjs deploy/README.md deploy/nginx.example.conf
+deploy/package.py deploy/backup.mjs deploy/service.mjs deploy/README.md deploy/nginx.example.conf
 """.split()
 
 def sha(data):

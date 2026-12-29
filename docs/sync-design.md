@@ -64,3 +64,7 @@ A deterministic allowlisted source archive with pinned vendor verification, per-
 ## Beta 06d: quarantine recovery and package hardening
 
 Offline recovery into a new private file explicitly invalidates all historical device and invitation credentials, rotates vault identity and resets its revision while preserving ciphertext. The old vault and source backup are not modified; client pins reject the new epoch and re-enrollment is necessary. No automatic activation or pin reset. Archive verification bounds expansion and requires the expected source inventory and vendor hashes. Independent security review and production acceptance remain open.
+
+## RC1: TLS candidate
+
+Separate explicit offline initialization and loopback TLS service entrypoint with private file validation, existing SQLite vault, certificate IP/key/validity checks and fixed port. Actual trusted and untrusted HTTPS client tests. The same-origin integrated UI remains manually initiated and marked test-only. Public static PWA unchanged. Hosting, independent audit, real device trust and live acceptance are separate gates; no unattended network sync.

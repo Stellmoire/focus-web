@@ -1,11 +1,15 @@
 // Single-vault, loopback-only reference. Not a deployable service.
 import {createServer} from 'node:http';
+import {createServer as createTlsServer} from 'node:https';
 import {readFileSync} from 'node:fs';
 import {MAX_SNAPSHOT,validateCiphertext,etag} from './contract.js';
 import {openRelayStore,fail} from './store.js';
 import {focusTestAssets} from './focus-test-assets.js';
 const error=(status,code)=>Object.assign(Error(code),{status,code});
-export async function startReferenceRelay({now=Date.now,file=null,initialize=false,consoleUI=false,focusUI=false}={}){
+export async function startReferenceRelay({now=Date.now,file=null,initialize=false,consoleUI=false,focusUI=false,tls=null,port=0}={}){
+ if(!Number.isInteger(port)||port<0||port>65535||(!tls&&port!==0))throw Error('Invalid loopback port');
+ if(tls&&(file===null||initialize||!tls.key||!tls.cert))throw Error('TLS requires existing private vault and certificate');
+ const scheme=tls?'https':'http';
  if(typeof consoleUI!=='boolean'||typeof focusUI!=='boolean')throw Error('Invalid console option');
  const assets=consoleUI?new Map([['/console/',['index.html','text/html; charset=utf-8']],['/console/app.js',['app.js','text/javascript; charset=utf-8']],['/console/style.css',['style.css','text/css; charset=utf-8']]].map(([path,[name,type]])=>[path,{type,bytes:readFileSync(new URL('./console/'+name,import.meta.url))}])):new Map();
  if(focusUI)for(const [k,v] of focusTestAssets())assets.set(k,v);
@@ -29,7 +33,7 @@ export async function startReferenceRelay({now=Date.now,file=null,initialize=fal
   try{
    // No browser CORS, proxies or non-loopback hosts in this reference.
    const host='127.0.0.1:'+server.address().port;
-   fail(req.headers.host===host&&(!req.headers.origin||browserUI&&req.headers.origin==='http://'+host),403,'loopback_only');
+   fail(req.headers.host===host&&(!req.headers.origin||browserUI&&req.headers.origin===scheme+'://'+host),403,'loopback_only');
    if(browserUI)fail(!req.headers['sec-fetch-site']||['same-origin','none'].includes(req.headers['sec-fetch-site']),403,'cross_origin');
    res.setHeader('content-security-policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
    res.setHeader('referrer-policy','no-referrer');res.setHeader('x-frame-options','DENY');
@@ -73,10 +77,12 @@ export async function startReferenceRelay({now=Date.now,file=null,initialize=fal
    else res.destroy();
   }
  };
- const server=createServer({requestTimeout:15000,headersTimeout:5000,maxHeaderSize:8192},handler);
+ const options={requestTimeout:15000,headersTimeout:5000,maxHeaderSize:8192};
+ let server;
+ try{server=tls?createTlsServer({...options,key:tls.key,cert:tls.cert,minVersion:'TLSv1.2',handshakeTimeout:5000},handler):createServer(options,handler)}catch(e){store.close();throw e}
  server.maxConnections=8;server.setTimeout(15000,socket=>socket.destroy());
- // No CLI, no configuration to bind an external address, random port only.
- try{await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)})}
+ // Always IPv4 loopback; explicit fixed port allowed only with TLS.
+ try{await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve)})}
  catch(e){store.close();throw e}
- return {url:'http://127.0.0.1:'+server.address().port,owner:store.owner,...(focusUI?{dropNextReceipt:()=>{dropReceipt=true}}:{}),close:()=>new Promise((resolve,reject)=>server.close(e=>{try{store.close();if(e)reject(e);else resolve()}catch(err){reject(err)}}))};
+ return {url:scheme+'://127.0.0.1:'+server.address().port,owner:store.owner,...(focusUI&&!tls?{dropNextReceipt:()=>{dropReceipt=true}}:{}),close:()=>new Promise((resolve,reject)=>server.close(e=>{try{store.close();if(e)reject(e);else resolve()}catch(err){reject(err)}}))};
 }
