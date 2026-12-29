@@ -50,3 +50,11 @@ test('no-op merge preserves raw local book metadata and full history fields',()=
  const a=archive(),b=archive();a.library.books[0].custom='keep';b.library.books[0].custom='keep';a.library.history[0]={...session,actualWpm:1800};b.library.history[0]={...session,actualWpm:1800};
  const p=planMerge(a,b);assert.equal(p.conflicts.length,0);const n=p.resolve({});assert.deepEqual(n.books,a.library.books);assert.deepEqual(n.history,a.library.history);
 });
+test('stable session IDs survive reconciliation and block divergent immutable history',()=>{
+ const a=archive(),b=archive(),row={...session,sessionId:pid(90),totalWords:3,initialWpm:350,finalWpm:350,actualWpm:1800,speedChanged:false};
+ a.library.history=[row];b.library.history=[row,{...row,sessionId:pid(91)}];
+ const p=planMerge(a,b);assert.equal(p.added.history,1);assert.deepEqual(p.resolve({}).history,b.library.history);
+ b.library.history=[{...row,actualWpm:1900}];assert.throws(()=>planMerge(a,b),/Конфликт ID сеанса/);
+ b.library.history=[row,row];assert.throws(()=>planMerge(a,b),/повторный ID сеанса/);
+ b.library.history=[{...row,sessionId:'invalid'}];assert.throws(()=>planMerge(a,b),/ID сеанса/);
+});

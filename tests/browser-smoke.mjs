@@ -14,7 +14,7 @@ const puppeteer=require(process.env.FOCUS_PUPPETEER||'puppeteer');
 const root=fileURLToPath(new URL('../',import.meta.url)).replace(/\/$/,'');const dir=await fs.mkdtemp(path.join(tmpdir(),'focus-web-smoke-'));
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.svg':'image/svg+xml'};
 let nextRelease=false;
-const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-beta-03','focus-web-beta-04'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / β03','WEB / β04'));res.end(body)}catch{res.statusCode=404;res.end()}});
+const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-beta-04a','focus-web-beta-04b'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / β04a','WEB / β04b'));res.end(body)}catch{res.statusCode=404;res.end()}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base='http://127.0.0.1:'+server.address().port+'/focus-web/';
 let browser;try{
@@ -85,7 +85,7 @@ let browser;try{
  for(let i=0;i<80;i++){if(await fs.stat(encryptedPath).then(()=>true).catch(()=>false))break;await new Promise(r=>setTimeout(r,100))}
  const encoded=await fs.readFile(encryptedPath);assert.equal(encoded.subarray(0,8).toString(),'FOCUSENC');assert.equal(encoded.includes(Buffer.from('Тестовая книга')),false);
  const {decryptBackup}=await import('../encrypted-backup.js');
- const decoded=await decryptBackup(encoded,testPassword);assert.equal(decoded.profiles.fiction.wpm,325);assert.equal(Object.keys(decoded.coachMeta).length,3);assert.ok(decoded.library.books.some(b=>b.title==='Test PDF'));
+ const decoded=await decryptBackup(encoded,testPassword);assert.ok(decoded.library.history.length>0);assert.ok(decoded.library.history.every(x=>typeof x.sessionId==='string'));assert.equal(new Set(decoded.library.history.map(x=>x.sessionId)).size,decoded.library.history.length);assert.equal(decoded.profiles.fiction.wpm,325);assert.equal(Object.keys(decoded.coachMeta).length,3);assert.ok(decoded.library.books.some(b=>b.title==='Test PDF'));
  await click('Библиотека','header');await click('Вставить текст');await fill('#modal input','After encrypted backup');await fill('#modal textarea','Новая книга для проверки отмены.');await click('Сохранить','#modal');await contains('After encrypted backup');
  await click('Сервис','header');
  const getRevision=()=>page.evaluate(async()=>{const {openStorage,readSnapshot}=await import('./storage.js');const db=await openStorage();try{return (await readSnapshot(db)).revision}finally{db.close()}});
@@ -99,7 +99,10 @@ let browser;try{
  assert.equal(await getRevision(),rev);await click('Закрыть','#modal');await page.waitForFunction(()=>!document.querySelector('#modal').open);
  await encryptedUpload(encryptedPath);dismissNextConfirm=true;await fill('#encrypted-password',testPassword);await click('Расшифровать и проверить','#modal');await page.waitForFunction(()=>document.querySelector('#encrypted-message').textContent.includes('Восстановление отменено'));assert.equal(await getRevision(),rev);
  await fill('#encrypted-password',testPassword);await click('Расшифровать и проверить','#modal');await page.waitForFunction(()=>!document.querySelector('#modal').open&&document.querySelector('#status').textContent.includes('Копия восстановлена'));
- assert.equal(await getRevision(),rev+1);await click('Библиотека','header');await contains('Test PDF');assert.equal(await page.$eval('main',e=>e.textContent.includes('After encrypted backup')),false);
+ assert.equal(await getRevision(),rev+1);
+ const restoredHistory=await page.evaluate(async()=>{const {openStorage,readSnapshot}=await import('./storage.js');const db=await openStorage();try{return (await readSnapshot(db)).value.history}finally{db.close()}});
+ assert.deepEqual(restoredHistory,decoded.library.history);console.log('PASS stable session UUID and measured fields survive encrypted restore');
+ await click('Библиотека','header');await contains('Test PDF');assert.equal(await page.$eval('main',e=>e.textContent.includes('After encrypted backup')),false);
  console.log('PASS offline encrypted backup export, independent decrypt, wrong-password/tamper rejection, canceled and confirmed restore');
 
  // Native archive shape: current Android package UUID, question state and partial flag.
@@ -208,10 +211,10 @@ let browser;try{
  });
  assert.equal(refused,false);await second.close();
  await click('Сервис','header');await click('Проверить обновления');
- await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / β04');
+ await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / β04b');
  await page.waitForFunction(()=>document.querySelector('#save-status')?.textContent==='Сохранено локально');
  const keys=await page.evaluate(()=>caches.keys());
- assert.ok(keys.includes('focus-web-beta-04'));assert.ok(!keys.includes('focus-web-beta-03'));assert.ok(keys.includes('atlas-foreign-test'));
+ assert.ok(keys.includes('focus-web-beta-04b'));assert.ok(!keys.includes('focus-web-beta-04a'));assert.ok(keys.includes('atlas-foreign-test'));
  await page.setOfflineMode(true);await page.reload({waitUntil:'domcontentloaded'});await click('Библиотека','header');await contains('Test PDF');
  console.log('PASS scoped service worker activation guard, saved update, foreign cache preservation and offline data');
  // Simulate a browser without Web Locks. A stale UI is fenced at the DB, not merely by navigation.

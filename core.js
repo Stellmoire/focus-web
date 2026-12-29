@@ -84,6 +84,25 @@ export function validateBackup(b){
   const words=scan(x.text).length;assert(words>0,'Пустая книга');const id=str(x.id,200)&&!ids.has(x.id)?x.id:uuid();ids.add(id);
   return {...x,id,words,pos:Math.max(0,Math.min(words,Number.isInteger(x.pos)?x.pos:0)),mode:['Focus','Immersion','Hybrid','Study'].includes(x.mode)?x.mode:'Immersion',notes:str(x.notes??'',200000,true)?x.notes??'':'',chapters:Array.isArray(x.chapters)?x.chapters.filter(y=>y&&int(y.pos,0,words-1)&&str(y.title,500)).slice(0,2000).map(y=>({pos:y.pos,title:y.title,quote:typeof y.quote==='string'?y.quote.slice(0,1000):'',note:typeof y.note==='string'?y.note.slice(0,1000):''})):[],bookmarks:Array.isArray(x.bookmarks)?x.bookmarks.filter(y=>y&&int(y.pos,0,words)&&str(y.title??y.label??'',500,true)).slice(0,1000).map(y=>({...y,title:y.title??y.label??'',label:y.title??y.label??'',quote:typeof y.quote==='string'?y.quote.slice(0,1000):'',note:typeof y.note==='string'?y.note.slice(0,1000):''})):[]};
  });
- const history=b.history.map(x=>{assert(x&&typeof x==='object','Некорректная статистика');const r={title:String(x.title??'').slice(0,500),mode:String(x.mode??'').slice(0,30)};for(const k of ['date','words','active','wall','pauses','rewinds','rests'])r[k]=int(x[k],0,Number.MAX_SAFE_INTEGER)?x[k]:0;return r});
+ const sessionIds=new Set();
+ const history=b.history.map(x=>{
+  assert(x&&typeof x==='object'&&!Array.isArray(x),'Некорректная статистика');
+  const r={title:String(x.title??'').slice(0,500),mode:String(x.mode??'').slice(0,30)};
+  const fields=['date','words','active','wall','pauses','rewinds','rests'];
+  for(const k of fields)r[k]=int(x[k],0,Number.MAX_SAFE_INTEGER)?x[k]:0;
+  if(Object.hasOwn(x,'sessionId')){
+   assert(typeof x.sessionId==='string'&&/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(x.sessionId)&&!sessionIds.has(x.sessionId),'Некорректный или повторный ID сеанса');
+   assert(typeof x.title==='string'&&x.title===r.title&&['Immersion','Focus','Hybrid'].includes(x.mode)&&fields.every(k=>Number.isSafeInteger(x[k])&&x[k]===r[k])&&x.wall>=x.active,'Некорректный сеанс с ID');
+   for(const k of ['totalWords','initialWpm','finalWpm','actualWpm'])assert(Number.isSafeInteger(x[k])&&x[k]>=0,'Некорректная метрика сеанса');
+   assert(x.words<=x.totalWords&&x.initialWpm>=200&&x.initialWpm<=550&&x.initialWpm%25===0&&x.finalWpm>=200&&x.finalWpm<=550&&x.finalWpm%25===0&&typeof x.speedChanged==='boolean','Некорректный темп сеанса');
+   sessionIds.add(x.sessionId);
+   return structuredClone(x);
+  }
+  // Old native and Web records do not have a shared identity. Retain known optional
+  // metrics when valid; never invent an ID or conflate distinct sessions.
+  for(const k of ['totalWords','initialWpm','finalWpm','actualWpm'])if(Number.isSafeInteger(x[k])&&x[k]>=0)r[k]=x[k];
+  if(typeof x.speedChanged==='boolean')r.speedChanged=x.speedChanged;
+  return r;
+ });
  return {...b,books,history,wpm:int(b.wpm,200,550)&&b.wpm%25===0?b.wpm:350,font:int(b.font,15,28)?b.font:19,rest:b.rest!==false};
 }

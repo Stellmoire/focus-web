@@ -77,9 +77,19 @@ function validateLinks(s,resultIds=new Set(s.results.map(r=>r.resultId))){
 const canonical=x=>Array.isArray(x)?x.map(canonical):obj(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
 function historyKey(row){return JSON.stringify(canonical(row))}
 function mergeHistory(local,incoming){
- const counts=new Map(),seen=new Map(),out=copy(local);
- for(const row of local){const k=historyKey(row);counts.set(k,(counts.get(k)??0)+1)}
- for(const row of incoming){const k=historyKey(row),n=(seen.get(k)??0)+1;seen.set(k,n);if(n>(counts.get(k)??0))out.push(copy(row))}
+ const counts=new Map(),seen=new Map(),ids=new Map(),out=copy(local);
+ for(const row of local){
+  if(row.sessionId){ids.set(row.sessionId,row);continue}
+  const k=historyKey(row);counts.set(k,(counts.get(k)??0)+1);
+ }
+ for(const row of incoming){
+  if(row.sessionId){
+   const prior=ids.get(row.sessionId);check(!prior||same(prior,row),'Конфликт ID сеанса');
+   if(!prior){ids.set(row.sessionId,row);out.push(copy(row))}
+   continue;
+  }
+  const k=historyKey(row),n=(seen.get(k)??0)+1;seen.set(k,n);if(n>(counts.get(k)??0))out.push(copy(row));
+ }
  check(out.length<=500,'Объединённая статистика превышает 500 записей');
  return out;
 }
