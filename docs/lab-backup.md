@@ -1,0 +1,2 @@
+# Issue #9 — Alpha 05
+2026-12-29. Baseline c0fb13a229b2cb7568bb7386ae2393c64ed986ec; Android 1837f6f7342cba676b2d569f72437d0cdd1b8a87. Add explicit focus-lab-backup v1 exchange without touching library or remote storage. Validate/stage all changes, preserve raw Android package shape and UUID, translate reading and question drafts, ratings and linked results, reject ambiguous duplicate task IDs and incompatible legacy reports without replacement. Web full backup includes native package mapping. Exact Android device acceptance remains separate; no automatic sync.
