@@ -35,3 +35,7 @@ FOCUSSY3 authenticates a distinct envelope with payload {format:"focus-full-exch
 ## Beta 05a: source-only relay reference
 
 A loopback-only in-memory HTTP reference with opaque FOCUSSY3 ciphertext, owner-issued expiring one-use invitations, separate random bearer device credentials, revocation and revision/digest/epoch CAS. Real HTTP tests with independent clients. Pins reject older revision, changed digest at the same revision and relay epoch reset; no trusted persistent pin store, no detection of a malicious higher-revision rollback. See relay-api.md for the exact contract, auth boundaries and production prerequisites. This is not a deployed service or automatic sync; the static app does not import it, and its visible release marker remains Beta 04e.
+
+## Beta 05b: durable single-vault relay prototype
+
+The same loopback wire API uses a SQLite adapter with explicit private-file initialization vs reopen, version/application identity, opaque ciphertext and digest, stable epoch/revision, hashed credentials and invitations. BEGIN IMMEDIATE serializes authorization, invitation redemption, revocation and CAS across processes; FULL synchronous DELETE journal on file storage. No blind recreation, raw token persistence or automatic retries. Tested restart, independent processes, acknowledged commit after SIGKILL, corruption refusal and stale database pin detection. This is source-only; persistent browser pins, production-qualified backup/recovery, owner/key lifecycle, HTTPS, storage selection and independent review remain open. No PWA changes or deployment.
