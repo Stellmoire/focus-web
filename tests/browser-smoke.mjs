@@ -72,6 +72,23 @@ let browser;try{
  await (await page.waitForSelector('main input[type=file]')).uploadFile(backup);
  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Копия восстановлена'));
  await click('Reading Lab','header');await click('Reading Coach');await contains('Текущий профиль: 325 слов/мин');await contains('Пробный шаг +25');console.log('PASS full Web backup restores coach ratings and profile');
+ // Native archive shape: current Android package UUID, question state and partial flag.
+ await click('Reading Lab','header');await contains('Обмен с Android');
+ const nativeKey='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',attempt='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+ const nativeTask={format:'focus-lab',version:1,id:'native-smoke',title:'Android draft smoke',text:'',recallPolicy:'none',questions:[{id:'q',type:'open',prompt:'Восстанови ответ'}]};
+ const nativeDraft={phase:'questions',attemptId:attempt,startedAt:Date.now()-10000,answers:[],reading:{},index:0};
+ const nativeArchive={format:'focus-lab-backup',version:1,packages:{[nativeKey]:nativeTask},state:{['lab-draft:'+nativeKey]:JSON.stringify(nativeDraft),['lab-input:'+nativeKey+':0']:'Черновик Android',['lab-partial:'+nativeKey+':0']:true},results:[],coachMeta:{}};
+ const nativePath=path.join(dir,'native-backup.json');await fs.writeFile(nativePath,JSON.stringify(nativeArchive));
+ const nativeUpload=async(file)=>{await page.waitForFunction(()=>document.querySelectorAll('main input[type=file]').length>=3);await (await page.$$('main input[type=file]'))[2].uploadFile(file)};
+ await nativeUpload(nativePath);await contains('Android draft smoke');await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Архив Reading Lab объединён'));
+ await click('Копия Reading Lab (Android)');
+ const nativeOut=path.join(dir,'FOCUS-lab-backup.json');for(let i=0;i<50;i++){if(await fs.stat(nativeOut).then(()=>true).catch(()=>false))break;await new Promise(r=>setTimeout(r,100))}
+ const archive=JSON.parse(await fs.readFile(nativeOut,'utf8'));assert.deepEqual(archive.packages[nativeKey],nativeTask);assert.equal(archive.state['lab-input:'+nativeKey+':0'],'Черновик Android');assert.equal(archive.state['lab-partial:'+nativeKey+':0'],true);assert.equal(JSON.parse(archive.state['lab-draft:'+nativeKey]).attemptId,attempt);
+ await page.reload({waitUntil:'domcontentloaded'});await contains('Android draft smoke');await bookClick('Android draft smoke','Продолжить');await contains('Восстанови ответ');assert.equal(await page.$eval('main textarea',x=>x.value),'Черновик Android');assert.equal(await page.$eval('main input[type=checkbox]',x=>x.checked),true);
+ await click('Завершить');await contains('Результат');await contains('Черновик Android');console.log('PASS native archive offline import, export, persistence and resumed partial answer');
+ await click('← Reading Lab');await contains('Обмен с Android');await click('Копия Reading Lab (Android)');
+ // Chromium may suffix duplicate download names; first download remains available.
+ await page.waitForFunction(()=>document.querySelector('main').textContent.includes('Android draft smoke'));
  await click('Библиотека','header');await contains('Test PDF');
  await page.setViewport({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);console.log('PASS mobile viewport overflow');assert.deepEqual(unexpectedRequests,[]);assert.deepEqual(errors,[]);console.log('PASS browser errors 0 and external HTTP requests 0');
  // A hostile archive is rejected at the file picker, with no partial book insertion.

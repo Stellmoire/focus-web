@@ -61,7 +61,7 @@ export function makeResult(t,answers,reading,meta){
  const score={total:0,correct:0,withoutGuess:0,unknown:0,wrong:0,guessed:0,confidentCorrect:0,confidentWrong:0,memoryTotal:0,memoryCorrect:0,understandingTotal:0,understandingCorrect:0,confidence:Array.from({length:4},()=>({count:0,correct:0}))};
  const detailed=t.questions.map((q,i)=>{
   const a=answers[i],out={id:q.id,prompt:q.prompt,type:q.type};assert(a,'Нет ответа');
-  if(q.type==='open'){assert(str(a.answer,20000,true),'Некорректный ответ');return {...out,answer:a.answer}}
+  if(q.type==='open'){assert(str(a.answer,20000,true),'Некорректный ответ');return {...out,answer:a.answer,...(['reported','partial','unknown'].includes(a.recall)?{recall:a.recall}:{})}}
   assert(int(a.selected,q.type==='choice'?-1:0,q.options.length-1),'Некорректный вариант');
   if(q.type==='survey')return {...out,selected:a.selected,answer:q.options[a.selected]};
   assert(a.selected===-1?a.confidence===-1:int(a.confidence,0,3),'Некорректная уверенность');
