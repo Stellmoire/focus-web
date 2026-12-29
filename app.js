@@ -19,20 +19,20 @@ let noticeTimer;function notice(t,persistent=false){clearTimeout(noticeTimer);st
 function err(e){console.error(e);notice(e?.message||String(e),true)}
 const defaults=()=>({books:[],history:[],tasks:[],drafts:{},results:[],coachMeta:{},packageMap:{},dictionary:[],profile:'classic',profiles:{classic:{wpm:350,font:19,strength:100,theme:'dark',rest:true,pageSize:100},fiction:{wpm:400,font:19,strength:100,theme:'dark',rest:true,pageSize:100},study:{wpm:250,font:20,strength:100,theme:'paper',rest:true,pageSize:80}}});
 let state=defaults(),db,reader=null,screen='home',activeTask=null,writeQueue=Promise.resolve(),saveTimer,lockRelease,readOnly=false,submitting=false;
-let revision=0,dirty=false,writeGeneration=0,saveError=null,recoveryState=null,updating=false;
+let revision=0,dirty=false,writeGeneration=0,saveError=null,recoveryState=null,updating=false,bookLedgerEnabled=false;
 const saveStatus=$('#save-status'),recover=$('#recover-save');
 function storageStatus(){
  saveStatus.textContent=readOnly?'Запись заблокирована':saveError?'Ошибка сохранения':dirty?'Сохранение…':'Сохранено локально';
  recover.hidden=!(saveError||readOnly);
 }
 function setDirty(){dirty=true;storageStatus()}
-function save(){
+function save(options={}){
  clearTimeout(saveTimer);saveTimer=null;
  if(readOnly)return Promise.reject(Error('Вкладка только для чтения'));
  setDirty();const generation=++writeGeneration,snapshot=structuredClone(state);
  const operation=writeQueue.catch(()=>{}).then(async()=>{
   if(readOnly)throw Error('Запись заблокирована');
-  revision=await writeSnapshot(db,snapshot,revision);
+  revision=await writeSnapshot(db,snapshot,revision,options);
  });
  writeQueue=operation;
  operation.then(()=>{if(generation===writeGeneration&&!saveTimer){dirty=false;saveError=null;recoveryState=null;storageStatus()}},e=>{
@@ -96,7 +96,7 @@ async function importBook(buffer,file){
  return addBook(text,file.name.replace(/\.[^.]+$/,''));
 }
 function library(){const search=input('','Название или автор');const list=h('div',{class:'grid'});const update=()=>{const q=search.value.toLowerCase();list.replaceChildren(...state.books.filter(b=>(b.title+' '+(b.author||'')).toLowerCase().includes(q)).map(bookCard));if(!list.children.length)list.append(p('Книг пока нет или ничего не найдено'))};search.addEventListener('input',update);update();paint(...title('Библиотека','TXT, FB2, EPUB, DOCX и PDF. Файлы остаются на устройстве.'),row(filePicker('Импорт книги','.txt,.fb2,.epub,.docx,.pdf',importBook,MAX_SOURCE,true),btn('Вставить текст',()=>{const name=input('','Название'),text=area('','Вставь текст книги');showModal(h('h2',{},'Новая книга'),field('Название',name),field('Текст',text),btn('Сохранить',()=>addBook(text.value,name.value),'primary'))})),field('Поиск',search),list)}
-function bookDetails(b){const name=input(b.title),author=input(b.author||''),notes=area(b.notes||''),bookmarks=h('div',{class:'stack'},(b.bookmarks||[]).map(x=>row(btn((x.title||x.label||'Закладка')+' · '+x.pos,async()=>{b.pos=x.pos;await save();modal.close();await openBook(b,b.mode)}),btn('Удалить',async()=>{b.bookmarks=b.bookmarks.filter(y=>y!==x);await save();bookDetails(b)}))));showModal(h('h2',{},'Книга'),field('Название',name),field('Автор',author),b.format==='PDF'&&b.totalPages?p('Страниц в PDF: '+b.totalPages+' · без текста: '+(b.skippedPages||0),'warning'):null,field('Заметки',notes),b.chapters?.length?h('h3',{},'Оглавление'):null,b.chapters?.length?chapterList(b):null,h('h3',{},'Закладки'),bookmarks,row(btn('Сохранить',async()=>{b.title=name.value.trim().slice(0,500)||b.title;b.author=author.value.slice(0,200);b.notes=notes.value.slice(0,200000);await save();modal.close();render()},'primary'),btn('Удалить книгу',async()=>{if(!confirm('Удалить книгу и её закладки?'))return;state.books=state.books.filter(x=>x!==b);await save();modal.close();render()},'danger')))}
+function bookDetails(b){const name=input(b.title),author=input(b.author||''),notes=area(b.notes||''),bookmarks=h('div',{class:'stack'},(b.bookmarks||[]).map(x=>row(btn((x.title||x.label||'Закладка')+' · '+x.pos,async()=>{b.pos=x.pos;await save();modal.close();await openBook(b,b.mode)}),btn('Удалить',async()=>{b.bookmarks=b.bookmarks.filter(y=>y!==x);await save();bookDetails(b)}))));showModal(h('h2',{},'Книга'),field('Название',name),field('Автор',author),b.format==='PDF'&&b.totalPages?p('Страниц в PDF: '+b.totalPages+' · без текста: '+(b.skippedPages||0),'warning'):null,field('Заметки',notes),b.chapters?.length?h('h3',{},'Оглавление'):null,b.chapters?.length?chapterList(b):null,h('h3',{},'Закладки'),bookmarks,row(btn('Сохранить',async()=>{b.title=name.value.trim().slice(0,500)||b.title;b.author=author.value.slice(0,200);b.notes=notes.value.slice(0,200000);await save();modal.close();render()},'primary'),btn('Удалить книгу',async()=>{if(!confirm('Удалить книгу и её закладки?'))return;const before=state.books;state.books=before.filter(x=>x!==b);try{await save({deleteBookId:b.id})}catch(e){state.books=before;throw e}modal.close();render()},'danger')))}
 function chapterList(b,r=null){
  return h('div',{class:'stack'},(b.chapters||[]).filter(x=>Number.isInteger(x.pos)&&x.pos>=0&&x.pos<b.words).map(x=>btn(x.title||'Раздел',async()=>{
   if(r&&reader!==r)return;
@@ -233,7 +233,8 @@ function cleanDictionary(raw){if(!Array.isArray(raw))return [];return raw.filter
 function cleanProfile(raw,fallback){const clamp=(v,min,max,d)=>Number.isInteger(v)&&v>=min&&v<=max?v:d;return {wpm:clamp(raw?.wpm,200,550,fallback.wpm)%25===0?clamp(raw?.wpm,200,550,fallback.wpm):fallback.wpm,font:clamp(raw?.font,15,28,fallback.font),strength:clamp(raw?.strength,0,200,fallback.strength),theme:['dark','black','paper'].includes(raw?.theme)?raw.theme:fallback.theme,rest:typeof raw?.rest==='boolean'?raw.rest:fallback.rest,pageSize:clamp(raw?.pageSize,40,200,fallback.pageSize)}}
 async function restore(raw){const isWeb=raw?.format==='focus-web-backup'&&raw.version===1;backupJson(raw,isWeb?WEB_BACKUP_LIMIT:BACKUP_LIMIT);if(isWeb)backupJson({tasks:raw.tasks,drafts:raw.drafts,results:raw.results,coachMeta:raw.coachMeta,packageMap:raw.packageMap});const b=validateBackup(isWeb?raw.library:raw);const next=isWeb?defaults():structuredClone(state);next.books=b.books;next.history=b.history;next.dictionary=cleanDictionary(b.readingGlossary??next.dictionary);next.profile=['classic','fiction','study'].includes(b.readerProfile)?b.readerProfile:'classic';next.profiles[next.profile]={...next.profiles[next.profile],wpm:b.wpm,font:b.font,rest:b.rest};for(const id of Object.keys(next.profiles)){const x=b.readerProfiles?.[id];if(x)next.profiles[id]=cleanProfile({wpm:x.speed,font:x.pageFont,strength:x.rhythm,theme:['dark','black','paper','paper'][x.theme],rest:x.rests},next.profiles[id]);}
  if(isWeb){if(!Array.isArray(raw.tasks)||raw.tasks.length>1000||!Array.isArray(raw.results)||raw.results.length>1000)throw Error('Некорректный архив Lab');next.tasks=raw.tasks.map(validateTask);if(new Set(next.tasks.map(t=>t.id)).size!==next.tasks.length)throw Error('Повтор ID задания');next.results=mergeResults([],raw.results);next.coachMeta=cleanMeta(raw.coachMeta,next.results);next.packageMap=validatePackageMap(raw.packageMap,next.tasks);next.drafts={};for(const t of next.tasks){const d=raw.drafts?.[dkey(t)];if(!d)continue;if(!['reading','questions'].includes(d.phase)||!Array.isArray(d.answers)||d.answers.length>t.questions.length||typeof d.attemptId!=='string'||!Number.isSafeInteger(d.startedAt)||!Number.isInteger(d.position)||d.position<0||d.position>scan(t.text).length)throw Error('Некорректный черновик');next.drafts[dkey(t)]=structuredClone(d)}for(const id of Object.keys(next.profiles))next.profiles[id]=cleanProfile(raw.profiles?.[id],next.profiles[id]);if(['classic','fiction','study'].includes(raw.profile))next.profile=raw.profile}
- if(!confirm(isWeb?'Заменить всю локальную библиотеку, задания и историю этой копией?':'Заменить локальную библиотеку и статистику этой копией? Reading Lab сохранится.'))return false;const previous=state;state=next;try{await save()}catch(e){state=previous;throw e}render();notice('Копия восстановлена');return true}
+ const question=isWeb?'Заменить всю локальную библиотеку, задания и историю этой копией?':'Заменить локальную библиотеку и статистику этой копией? Reading Lab сохранится.';
+ if(!confirm(question+(bookLedgerEnabled?' Журнал версий отметит отсутствующие книги как удалённые, а возвращённые из копии — как явно восстановленные. Это локальное действие, не передача данных.':'')))return false;const previous=state;state=next;try{await save({replaceLibrary:true})}catch(e){state=previous;throw e}render();notice('Копия восстановлена');return true}
 async function checkUpdate(){
  const reg=await navigator.serviceWorker?.getRegistration();if(!reg)throw Error('Service Worker не активен');
  await reg.update();
@@ -250,8 +251,14 @@ async function checkUpdate(){
  try{await accepted;notice('Обновление активируется…',true)}catch(e){updating=false;main.inert=false;document.querySelector('header').inert=false;throw e}finally{channel.port1.close()}
 }
 navigator.serviceWorker?.addEventListener('controllerchange',()=>{if(updating){if(!dirty&&!readOnly)location.reload();else{updating=false;main.inert=false;document.querySelector('header').inert=false;notice('Обновление применено. Сохрани данные перед перезагрузкой.',true)}}});
-function portableMergeDialog(raw){
+async function portableMergeDialog(raw){
  if(screen!=='settings'||readOnly||updating||dirty||reader)throw Error('Сначала сохрани данные и открой Сервис.');
+ if(bookLedgerEnabled){
+  const current=await readSnapshot(db);
+  if(current.revision!==revision||!current.bookLedger||current.bookLedgerError||screen!=='settings'||dirty||readOnly)throw Error('Локальные данные изменились. Открой архив заново.');
+  const dead=new Set(current.bookLedger.entries.filter(e=>e.deleted).map(e=>e.id));
+  if(Array.isArray(raw?.library?.books)&&raw.library.books.some(b=>dead.has(b?.id)))throw Error('Архив содержит удалённую книгу. Для явного восстановления используй полную замену библиотеки.');
+ }
  const base=structuredClone(webBackup()),baseRevision=revision,baseGeneration=writeGeneration;
  const plan=planMerge(base,raw),choices=Object.create(null),controls=[];
  const labels={books:'Книги',history:'Сеансы',tasks:'Задания',results:'Отчёты',drafts:'Черновики',coachMeta:'Самооценки',packageMap:'Связи пакетов',dictionary:'Словарь'};
@@ -283,7 +290,7 @@ function portableMergeDialog(raw){
  });
  showModal(h('h2',{},'Предпросмотр объединения'),p('Новые записи будут добавлены. Отсутствующие в архиве записи не удаляются. Для конфликтов выбери одну версию целиком; заметки и ответы внутри записи автоматически не склеиваются.'),summary,h('h3',{},'Конфликты: '+plan.conflicts.length),conflictCards.length?conflictCards:p('Нет конфликтов.'),p('Обычные сеансы старого формата не имеют ID: полностью совпадающие записи учитываются по максимальному числу повторений. При несовпадающих данных сеансы могут дублироваться.'),message,apply);
 }
-async function previewPortableMerge(raw){await flush();portableMergeDialog(raw)}
+async function previewPortableMerge(raw){await flush();await portableMergeDialog(raw)}
 function encryptedBackupDialog(mode,buffer=null){
  const importing=mode==='import'||mode==='merge',merging=mode==='merge';
  if(!globalThis.crypto?.subtle)throw Error('Для защищённых копий нужен HTTPS и Web Crypto.');
@@ -311,7 +318,7 @@ function encryptedBackupDialog(mode,buffer=null){
     if(!modal.open||!mc.contains(action)||screen!=='settings'||readOnly)throw Error('Действие отменено.');
     if(merging){
      // Validate and render the preview in the same modal; clean up this password dialog first.
-     cleanup();modal.removeEventListener('close',cleanup);portableMergeDialog(value);return;
+     await portableMergeDialog(value);cleanup();modal.removeEventListener('close',cleanup);return;
     }
     const restored=await restore(value);
     if(restored){modal.close()}else{message.textContent='Восстановление отменено. Данные не изменены.'}
@@ -331,13 +338,28 @@ function encryptedBackupDialog(mode,buffer=null){
   field('Пароль',password),repeat?field('Повтори пароль',repeat):null,message,action);
  password.focus();
 }
+function bookLedgerCard(){
+ const enable=btn('Включить журнал версий',async()=>{
+  if(bookLedgerEnabled||readOnly||screen!=='settings')return;
+  enable.disabled=true;
+  try{
+   await flush();
+   if(screen!=='settings'||readOnly||dirty||bookLedgerEnabled)throw Error('Сначала сохрани данные и открой Сервис.');
+   if(!confirm('Включить локальный журнал версий книг? Текущие книги станут исходной точкой. Журнал не отправляется в сеть и не переносится обычными архивами.'))return;
+   await save({enableBookLedger:true,deviceId:uuid()});bookLedgerEnabled=true;render();notice('Локальный журнал версий включён');
+  }finally{enable.disabled=false}
+ },'primary');
+ return card(h('h2',{},'Подготовка синхронизации'),h('p',{id:'book-ledger-status',class:'muted'},bookLedgerEnabled?'Журнал версий книг включён на этом устройстве.':'Журнал версий книг выключен.'),p('Экспериментальный локальный этап: версии книг и отметки удаления сохраняются вместе с библиотекой. Автоматического обмена пока нет.'),bookLedgerEnabled?null:enable);
+}
 function settings(){const current=profile(),sel=select([['classic','Classic'],['fiction','Fiction'],['study','Study']],state.profile),speed=h('input',{type:'number',min:200,max:550,step:25,value:current.wpm}),font=h('input',{type:'number',min:15,max:28,value:current.font}),strength=h('input',{type:'number',min:0,max:200,value:current.strength}),pageSize=h('input',{type:'number',min:40,max:200,value:current.pageSize}),theme=select([['dark','Графит'],['black','Чёрный'],['paper','Бумага']],current.theme),rest=h('input',{type:'checkbox',checked:current.rest});
  sel.addEventListener('change',async()=>{state.profile=sel.value;await save();render()});const install=h('button',{type:'button',hidden:typeof navigator.install!=='function',onclick:async()=>{try{await navigator.install();notice('Приложение установлено или открыто')}catch(e){notice(e.name==='AbortError'?'Установка отменена':'Не удалось начать установку')}}},'Установить приложение');
- paint(...title('Сервис','Управление чтением, резервными копиями и офлайн-режимом.'),card(h('h2',{},'Профили чтения'),field('Профиль',sel),h('div',{class:'grid'},field('Темп, слов/мин',speed),field('Размер текста, px',font),field('Адаптация, 0–200%',strength),field('Слов на странице',pageSize),field('Тема',theme)),h('label',{class:'row'},rest,'Перерыв 15 секунд примерно каждые 2 минуты на границе абзаца'),btn('Сохранить профиль',async()=>{for(const x of [speed,font,strength,pageSize])if(!x.checkValidity()||x.value==='')throw Error('Проверь настройки');state.profiles[state.profile]=cleanProfile({wpm:+speed.value,font:+font.value,strength:+strength.value,pageSize:+pageSize.value,theme:theme.value,rest:rest.checked},current);await save();notice('Профиль сохранён')},'primary')),h('div',{class:'grid'},card(h('h2',{},'Резервная копия'),p('Скачивай регулярно: данные браузера могут быть удалены. JSON не зашифрован. Для приватного переноса выбери защищённую копию.'),btn('Полная копия Web',()=>download('FOCUS-web-backup.json',webBackup()),'primary'),btn('Копия библиотеки (Android v1)',()=>download('FOCUS-backup.json',libraryBackup())),filePicker('Восстановить копию','.json',txt=>restore(JSON.parse(txt)),WEB_BACKUP_LIMIT),nativeLabControls(),btn('Защищённая копия Web',()=>encryptedBackupDialog('export'),'primary'),filePicker('Открыть защищённую копию','.focusenc',buffer=>encryptedBackupDialog('import',buffer),ENCRYPTED_LIMIT,true),h('h3',{},'Перенос между устройствами'),p('Объединение не заменяет всю библиотеку. Сначала покажу новые записи и конфликты.'),filePicker('Объединить копию Web','.json',txt=>previewPortableMerge(JSON.parse(txt)),WEB_BACKUP_LIMIT),filePicker('Объединить защищённую копию','.focusenc',buffer=>encryptedBackupDialog('merge',buffer),ENCRYPTED_LIMIT,true)),card(h('h2',{},'Словарь'),p('Слова и определения хранятся на устройстве.'),btn('Открыть словарь',()=>dictionary())),card(h('h2',{},'Установка'),p('В Chrome или Edge открой меню браузера → Установить приложение. На iOS — Поделиться → На экран «Домой». Если установка недоступна, читай в обычной вкладке.'),install,btn('Запросить постоянное хранилище',async()=>{const ok=await navigator.storage?.persist?.();notice(ok?'Браузер разрешил постоянное хранилище':'Браузер не гарантирует хранение; делай копии')}),btn('Проверить обновления',checkUpdate))),p('Beta 04a: устойчивые ID сеансов и подготовка синхронизации. Автоматическая синхронизация, OCR и фоновые уведомления пока не поддержаны.','warning'))}
+ paint(...title('Сервис','Управление чтением, резервными копиями и офлайн-режимом.'),card(h('h2',{},'Профили чтения'),field('Профиль',sel),h('div',{class:'grid'},field('Темп, слов/мин',speed),field('Размер текста, px',font),field('Адаптация, 0–200%',strength),field('Слов на странице',pageSize),field('Тема',theme)),h('label',{class:'row'},rest,'Перерыв 15 секунд примерно каждые 2 минуты на границе абзаца'),btn('Сохранить профиль',async()=>{for(const x of [speed,font,strength,pageSize])if(!x.checkValidity()||x.value==='')throw Error('Проверь настройки');state.profiles[state.profile]=cleanProfile({wpm:+speed.value,font:+font.value,strength:+strength.value,pageSize:+pageSize.value,theme:theme.value,rest:rest.checked},current);await save();notice('Профиль сохранён')},'primary')),h('div',{class:'grid'},card(h('h2',{},'Резервная копия'),p('Скачивай регулярно: данные браузера могут быть удалены. JSON не зашифрован. Для приватного переноса выбери защищённую копию.'),btn('Полная копия Web',()=>download('FOCUS-web-backup.json',webBackup()),'primary'),btn('Копия библиотеки (Android v1)',()=>download('FOCUS-backup.json',libraryBackup())),filePicker('Восстановить копию','.json',txt=>restore(JSON.parse(txt)),WEB_BACKUP_LIMIT),nativeLabControls(),btn('Защищённая копия Web',()=>encryptedBackupDialog('export'),'primary'),filePicker('Открыть защищённую копию','.focusenc',buffer=>encryptedBackupDialog('import',buffer),ENCRYPTED_LIMIT,true),h('h3',{},'Перенос между устройствами'),p('Объединение не заменяет всю библиотеку. Сначала покажу новые записи и конфликты.'),filePicker('Объединить копию Web','.json',txt=>previewPortableMerge(JSON.parse(txt)),WEB_BACKUP_LIMIT),filePicker('Объединить защищённую копию','.focusenc',buffer=>encryptedBackupDialog('merge',buffer),ENCRYPTED_LIMIT,true)),bookLedgerCard(),card(h('h2',{},'Словарь'),p('Слова и определения хранятся на устройстве.'),btn('Открыть словарь',()=>dictionary())),card(h('h2',{},'Установка'),p('В Chrome или Edge открой меню браузера → Установить приложение. На iOS — Поделиться → На экран «Домой». Если установка недоступна, читай в обычной вкладке.'),install,btn('Запросить постоянное хранилище',async()=>{const ok=await navigator.storage?.persist?.();notice(ok?'Браузер разрешил постоянное хранилище':'Браузер не гарантирует хранение; делай копии')}),btn('Проверить обновления',checkUpdate))),p('Beta 04b: локальный журнал версий книг. Автоматическая синхронизация, OCR и фоновые уведомления пока не поддержаны.','warning'))}
 const dkey=t=>'task:'+t.id;
 async function init(){
  if(navigator.locks){const acquired=await new Promise((resolve,reject)=>navigator.locks.request('focus-web-v1-write',{ifAvailable:true},lock=>{if(!lock){resolve(false);return}resolve(true);return new Promise(r=>lockRelease=r)}).catch(reject));if(!acquired){readOnly=true;saveStatus.textContent='Другая вкладка открыта';paint(...title('FOCUS уже открыт','Для защиты библиотеки закрой другую вкладку FOCUS, затем обнови эту.'),btn('Обновить',()=>location.reload()));return}}
- db=await openStorage();const loaded=await readSnapshot(db);revision=loaded.revision;if(loaded.value)state={...defaults(),...loaded.value};storageStatus();const where=location.hash.slice(1);screen=['home','library','lab','coach','stats','settings'].includes(where)?where:'home';render();
+ db=await openStorage();const loaded=await readSnapshot(db);revision=loaded.revision;if(loaded.value)state={...defaults(),...loaded.value};bookLedgerEnabled=!!loaded.bookLedger;
+ if(loaded.bookLedgerError){readOnly=true;recoveryState=state;storageStatus();paint(...title('Журнал версий не согласован','Запись заблокирована. Скачай отдельную копию данных через «Защита данных». Не удаляй существующее хранилище.'),p(loaded.bookLedgerError,'warning'));document.querySelector('header').inert=true;return}
+ storageStatus();const where=location.hash.slice(1);screen=['home','library','lab','coach','stats','settings'].includes(where)?where:'home';render();
  if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(e=>{console.warn(e);notice('Офлайн-кэш недоступен. Чтение работает онлайн.')});
 }
 init().catch(e=>{err(e);paint(...title('Хранилище недоступно','Не удалось открыть локальные данные. Проверь разрешение браузера и не удаляй существующие данные.'),btn('Повторить',()=>location.reload()))});

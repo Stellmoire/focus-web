@@ -1,3 +1,4 @@
+import {validateBookLedger,createBookLedger,advanceBookLedger} from './book-ledger.js';
 export class RevisionConflict extends Error {
  constructor(){super('Данные уже изменены другой вкладкой. Сохрани отдельную копию и обнови страницу.');this.name='RevisionConflict'}
 }
@@ -13,26 +14,51 @@ export function openStorage(name='focus-web-v1'){
 export function readSnapshot(db){
  return new Promise((resolve,reject)=>{
   const tx=db.transaction('state','readonly'),store=tx.objectStore('state');
-  const main=store.get('main'),revision=store.get('revision');
+  const main=store.get('main'),revision=store.get('revision'),ledger=store.get('book-ledger');
   tx.oncomplete=()=>{
    const r=revision.result??0;
    if(!validRevision(r)){reject(Error('Некорректная ревизия хранилища'));return}
-   resolve({value:main.result,revision:r});
+   const snapshot={value:main.result,revision:r};
+   if(ledger.result!==undefined){
+    try{snapshot.bookLedger=validateBookLedger(ledger.result,main.result?.books,r)}
+    catch(e){snapshot.bookLedgerError=e.message}
+   }
+   resolve(snapshot);
   };
   tx.onabort=()=>reject(tx.error??Error('Чтение прервано'));
   tx.onerror=()=>reject(tx.error??Error('Ошибка чтения'));
  });
 }
-export function writeSnapshot(db,value,expected){
+export function writeSnapshot(db,value,expected,options={}){
  if(!validRevision(expected)||!validRevision(expected+1))return Promise.reject(Error('Некорректная ревизия записи'));
  return new Promise((resolve,reject)=>{
   // main and revision are committed in the same transaction. The old schema is retained.
-  const tx=db.transaction('state','readwrite'),store=tx.objectStore('state'),req=store.get('revision');
+  const tx=db.transaction('state','readwrite'),store=tx.objectStore('state'),req=store.get('revision'),ledger=store.get('book-ledger');
   let failure;
-  req.onsuccess=()=>{
+  // Read the previous library only for an active ledger or explicit enrollment.
+  // Normal local-only saves retain their lightweight write path.
+  const commit=nextLedger=>{store.put(value,'main');store.put(expected+1,'revision');if(nextLedger)store.put(nextLedger,'book-ledger')};
+  const abort=e=>{failure=e;tx.abort()};
+  ledger.onsuccess=()=>{
    const r=req.result??0;
-   if(!validRevision(r)||r!==expected){failure=new RevisionConflict();tx.abort();return}
-   try{store.put(value,'main');store.put(expected+1,'revision')}catch(e){failure=e;tx.abort()}
+   if(!validRevision(r)||r!==expected){abort(new RevisionConflict());return}
+   try{
+    if(ledger.result===undefined&&!options.enableBookLedger){commit();return}
+    const previous=store.get('main');
+    previous.onsuccess=()=>{
+     try{
+      if(ledger.result!==undefined){
+       if(options.enableBookLedger)throw Error('Журнал версий уже включён');
+       commit(advanceBookLedger(ledger.result,previous.result?.books,value.books,expected,options));
+      }else{
+       // Enrollment is not an implicit edit or replacement of the library.
+       const oldBooks=previous.result?.books??[];
+       if(JSON.stringify(oldBooks)!==JSON.stringify(value.books))throw Error('Сначала сохрани библиотеку');
+       commit(createBookLedger(value.books,expected+1,options.deviceId));
+      }
+     }catch(e){abort(e)}
+    };
+   }catch(e){abort(e)}
   };
   tx.oncomplete=()=>resolve(expected+1);
   tx.onabort=()=>reject(failure??tx.error??Error('Сохранение прервано'));
