@@ -4,6 +4,7 @@ import {encryptFullExchange,decryptFullExchange} from '../encrypted-backup.js';
 import {same} from '../lab-backup.js';
 import {readSnapshot,writeSnapshot} from '../storage.js';
 import {validatePin,verifyAdvance} from './contract.js';
+import {validateReceipt} from './receipt-journal.js';
 const check=(x,m)=>{if(!x)throw Error(m)};
 const copy=structuredClone;
 const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -17,24 +18,43 @@ function localSnapshot(s){
 function projection(s){return projectFullExchange(s.bookLedger,s.value,s.revision)}
 function samePin(a,b){return a.epoch===b.epoch&&a.revision===b.revision&&a.digest===b.digest}
 function unchangedPlan(p){return !p.changes.length&&!p.conflicts.length&&!p.addedSessions.length&&!p.domainConflicts.length&&!Object.values(p.domainAdded).some(Boolean)}
-export function createSyncCycle({local,remote,previousPin=null}){
- let pin=previousPin===null?null:validatePin(previousPin),pending=null,review=null,busy=false;
- const run=async fn=>{check(!busy,'Sync cycle is busy');busy=true;try{return await fn()}finally{busy=false}};
- const readLocal=async()=>localSnapshot(await local.read());
+export function createSyncCycle({local,remote,previousPin=null,journal=null}){
+ check(!journal||previousPin===null,'Durable journal owns the pin');
+ let pin=previousPin===null?null:validatePin(previousPin),pending=null,review=null,busy=false,receipt=null;
+ const load=async()=>{if(journal){receipt=validateReceipt(await journal.read(),journal.binding);pin=copy(receipt.pin);pending=copy(receipt.pending)}};
+ const persist=async(nextPin,nextPending)=>{
+  if(journal){
+   receipt=validateReceipt(await journal.commit(receipt,nextPin,nextPending),journal.binding);
+   check(same(receipt.pin,nextPin)&&same(receipt.pending,nextPending),'Invalid persisted receipt');
+  }
+  pin=copy(nextPin);pending=copy(nextPending);
+ };
+ const run=async fn=>{
+  check(!busy,'Sync cycle is busy');busy=true;
+  const operation=async()=>{await load();return fn()};
+  try{return journal?await journal.exclusive(operation):await operation()}finally{busy=false}
+ };
+ const readLocal=async()=>{
+  const s=localSnapshot(await local.read());
+  check(!journal||s.bookLedger.deviceId===journal.binding.deviceId,'Local device binding changed');
+  return s;
+ };
  const requireLocal=async expected=>{
   const current=await readLocal();check(current.revision===expected.revision&&same(current.value,expected.value)&&same(current.bookLedger,expected.bookLedger),'Local review is stale');return current;
  };
- const readRemote=async password=>{
+ const readRemote=async(password,save=true)=>{
   const got=await remote.read(pin),next=verifyAdvance(pin,got.pin);
+  check(!journal||next.epoch===journal.binding.epoch,'Relay vault binding mismatch');
   check((next.revision===0)===(got.bytes===null),'Invalid remote snapshot');
   let incoming=null;
   if(got.bytes!==null){check(await digest(got.bytes)===next.digest,'Remote digest mismatch');incoming=await decryptFullExchange(got.bytes,password)}
-  pin=next;
+  if(save)await persist(next,pending);
   return {pin:copy(next),incoming};
  };
  const inspect=()=>({pin:copy(pin),pending:copy(pending),hasReview:!!review,busy});
  return {
   inspect,
+  restore:()=>run(async()=>{review=null;return {pin:copy(pin),pending:copy(pending)}}),
   cancel(){check(!busy,'Sync cycle is busy');review=null},
   prepare:password=>run(async()=>{
    check(!pending,'Resolve uncertain publication first');review=null;
@@ -42,13 +62,14 @@ export function createSyncCycle({local,remote,previousPin=null}){
    await requireLocal(base);
    const plan=remoteData.incoming?planFullExchange(base.bookLedger,base.value,base.revision,remoteData.incoming):null;
    const ticket=Object.freeze({id:crypto.randomUUID()});
-   review={ticket,base,localData,remoteData,plan};
+   review={ticket,base,localData,remoteData,plan,generation:receipt?.generation};
    return {ticket,localRevision:base.revision,remotePin:copy(remoteData.pin),changes:copy(plan?.changes??[]),conflicts:copy(plan?.conflicts??[]),addedSessions:copy(plan?.addedSessions??[]),domainConflicts:copy(plan?.domainConflicts??[]),domainAdded:copy(plan?.domainAdded??{}),remoteEmpty:remoteData.incoming===null};
   }),
   apply:(ticket,{choices=[],domainChoices={},password,confirm=false}={})=>run(async()=>{
    check(!pending,'Resolve uncertain publication first');
    check(review&&review.ticket===ticket&&confirm===true,'Explicit current review required');
    const r=review;review=null; // single-use even after failure
+   check(!journal||r.generation===receipt.generation,'Receipt review is stale');
    choices=copy(choices);domainChoices=copy(domainChoices);
    await requireLocal(r.base);
    const current=await readRemote(password);
@@ -73,10 +94,10 @@ export function createSyncCycle({local,remote,previousPin=null}){
   }),
   recover:password=>run(async()=>{
    check(pending,'No uncertain publication');review=null;
-   const attempted=copy(pending),got=await readRemote(password);
+   const attempted=copy(pending),got=await readRemote(password,false);
    // Only the exact next revision with the exact digest confirms this write.
    const outcome=got.pin.revision===attempted.base.revision+1&&got.pin.digest===attempted.digest?'observed-commit':samePin(got.pin,attempted.base)?'not-observed':'advanced-unknown';
-   pending=null;
+   await persist(got.pin,null);
    return {status:outcome,pin:copy(got.pin),requiresReview:true};
   })
  };
@@ -86,16 +107,17 @@ export function createSyncCycle({local,remote,previousPin=null}){
   if(same(candidate,current.incoming))return {status:'unchanged',pin:copy(pin),localApplied,localRevision:expected.revision};
   const hash=await digest(bytes);
   try{await requireLocal(expected)}catch(e){if(localApplied)return {status:'local-only',reason:'local-changed',requiresReview:true};throw e}
-  pending={base:copy(current.pin),digest:hash,localRevision:expected.revision};
-  let receipt;
+  await persist(current.pin,{base:copy(current.pin),digest:hash,localRevision:expected.revision});
+  let remoteReceipt;
   try{
-   receipt=verifyAdvance(current.pin,await remote.write(current.pin,bytes));
-   check(receipt.revision===current.pin.revision+1&&receipt.digest===hash,'Unexpected write receipt');
+   await requireLocal(expected);
+   remoteReceipt=verifyAdvance(current.pin,await remote.write(current.pin,bytes));
+   check(remoteReceipt.revision===current.pin.revision+1&&remoteReceipt.digest===hash,'Unexpected write receipt');
   }catch(e){
    // Even a transport error can hide a committed write. No retry.
    return {status:'uncertain',localApplied,requiresRecovery:true};
   }
-  pin=receipt;pending=null;
+  try{await persist(remoteReceipt,null)}catch(e){return {status:'uncertain',localApplied,requiresRecovery:true}}
   let localCurrent=false;
   try{await requireLocal(expected);localCurrent=true}catch{}
   return {status:localCurrent?'published':'published-local-changed',pin:copy(pin),localApplied,localRevision:expected.revision,requiresReview:!localCurrent};
