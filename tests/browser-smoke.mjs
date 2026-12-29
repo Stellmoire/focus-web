@@ -14,7 +14,7 @@ const puppeteer=require(process.env.FOCUS_PUPPETEER||'puppeteer');
 const root=fileURLToPath(new URL('../',import.meta.url)).replace(/\/$/,'');const dir=await fs.mkdtemp(path.join(tmpdir(),'focus-web-smoke-'));
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.svg':'image/svg+xml'};
 let nextRelease=false;
-const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-beta-04e','focus-web-beta-05'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / β04e','WEB / β05'));res.end(body)}catch{res.statusCode=404;res.end()}});
+const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://127.0.0.1');if(!u.pathname.startsWith('/focus-web/'))throw Error();const f=path.resolve(root,u.pathname.slice('/focus-web/'.length)||'index.html');if(!f.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',mime[path.extname(f)]||'application/octet-stream');let body=await fs.readFile(f);if(nextRelease&&f.endsWith('/sw.js'))body=Buffer.from(body.toString().replace('focus-web-release-1.0','focus-web-release-1.0.1'));if(nextRelease&&f.endsWith('/index.html'))body=Buffer.from(body.toString().replace('WEB / 1.0','WEB / 1.0.1'));res.end(body)}catch{res.statusCode=404;res.end()}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base='http://127.0.0.1:'+server.address().port+'/focus-web/';
 let browser;try{
@@ -198,7 +198,7 @@ let browser;try{
  console.log('PASS password-protected and empty-password encrypted PDFs rejected');
  // Update lifecycle: second scoped client prevents manual activation, even if it is read-only.
  await page.setOfflineMode(false);
- await page.evaluate(async()=>{await caches.open('atlas-foreign-test');await navigator.serviceWorker.ready});
+ await page.evaluate(async()=>{await caches.open('atlas-foreign-test');await caches.open('focus-web-beta-04e');await navigator.serviceWorker.ready});
  const second=await browser.newPage();await second.goto(base,{waitUntil:'domcontentloaded'});
  await second.waitForFunction(()=>document.querySelector('main').textContent.includes('FOCUS уже открыт'));
  nextRelease=true;
@@ -211,10 +211,10 @@ let browser;try{
  });
  assert.equal(refused,false);await second.close();
  await click('Сервис','header');await click('Проверить обновления');
- await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / β05');
+ await page.waitForFunction(()=>document.querySelector('.version')?.textContent==='WEB / 1.0.1');
  await page.waitForFunction(()=>document.querySelector('#save-status')?.textContent==='Сохранено локально');
  const keys=await page.evaluate(()=>caches.keys());
- assert.ok(keys.includes('focus-web-beta-05'));assert.ok(!keys.includes('focus-web-beta-04e'));assert.ok(keys.includes('atlas-foreign-test'));
+ assert.ok(keys.includes('focus-web-release-1.0.1'));assert.ok(!keys.includes('focus-web-release-1.0'));assert.ok(!keys.includes('focus-web-beta-04e'));assert.ok(keys.includes('atlas-foreign-test'));
  await page.setOfflineMode(true);await page.reload({waitUntil:'domcontentloaded'});await click('Библиотека','header');await contains('Test PDF');
  console.log('PASS scoped service worker activation guard, saved update, foreign cache preservation and offline data');
  // Simulate a browser without Web Locks. A stale UI is fenced at the DB, not merely by navigation.

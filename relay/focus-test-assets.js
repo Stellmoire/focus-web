@@ -11,7 +11,7 @@ export function focusTestAssets(){
   let bytes=readFileSync(new URL(name,root));
   if(name==='index.html'){
    let s=bytes.toString();
-   s=replace(s,'WEB / β04e','TEST / β06b');
+   s=replace(s,'WEB / 1.0','TEST / β06b');
    s=replace(s,'Личные данные остаются в браузере','Тестовый контур · только синтетические данные');
    s=replace(s,'<link rel="manifest" href="./manifest.webmanifest">','');
    bytes=Buffer.from(s);
