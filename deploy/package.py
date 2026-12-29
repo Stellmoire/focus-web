@@ -6,14 +6,16 @@ import io
 import json
 from pathlib import Path
 import tarfile
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 16 * 1024 * 1024
+TAR_LIMIT = LIMIT + 2 * 1024 * 1024
 FILES = """
 app.js index.html style.css icon.svg icon-192.png icon-512.png manifest.webmanifest
 core.js book-import.js pdf-import.js coach.js lab-backup.js storage.js backup-limits.js
 encrypted-backup.js portable-merge.js sync-records.js book-ledger.js reading-exchange.js full-exchange.js
-package.json README.md docs/relay-api.md docs/sync-design.md docs/beta-06c.md
+package.json README.md docs/relay-api.md docs/sync-design.md docs/beta-06c.md docs/beta-06d.md
 relay/client.js relay/contract.js relay/store.js relay/reference.js relay/sync-cycle.js
 relay/receipt-journal.js relay/focus-test-assets.js relay/focus-test-hook.js relay/focus-ui.js
 relay/console/index.html relay/console/style.css relay/console/app.js
@@ -22,6 +24,24 @@ deploy/package.py deploy/backup.mjs deploy/README.md deploy/nginx.example.conf
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+def validate_inventory(files):
+    provenance = json.loads(files["vendor/pdfjs/provenance.json"])
+    pinned = provenance["files"]
+    if not isinstance(pinned, dict) or not pinned or any(
+        not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", name)
+        or any(p in (".", "..") for p in name.split("/"))
+        or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        for name, digest in pinned.items()
+    ):
+        raise ValueError("Invalid vendor inventory")
+    expected = set(FILES) | {"vendor/pdfjs/provenance.json"} | {
+        "vendor/pdfjs/" + name for name in pinned}
+    if set(files) != expected:
+        raise ValueError("Unexpected package inventory")
+    for name, digest in pinned.items():
+        if sha(files["vendor/pdfjs/" + name]) != digest:
+            raise ValueError("Vendor provenance mismatch")
 
 def source_files():
     vendor = ROOT / "vendor/pdfjs"
@@ -42,6 +62,7 @@ def source_files():
         files[name] = p.read_bytes()
     if sum(map(len, files.values())) > LIMIT:
         raise ValueError("Package too large")
+    validate_inventory(files)
     return files
 
 def build(output):
@@ -67,11 +88,16 @@ def verify(archive, expected, destination=None):
         raise ValueError("Archive SHA256 mismatch")
     files = {}
     total = 0
-    with tarfile.open(fileobj=io.BytesIO(raw), mode="r|gz") as tar:
+    # Bound expanded tar bytes, including metadata/padding, before tar parsing.
+    with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as gz:
+        expanded = gz.read(TAR_LIMIT + 1)
+    if len(expanded) > TAR_LIMIT:
+        raise ValueError("Expanded archive too large")
+    with tarfile.open(fileobj=io.BytesIO(expanded), mode="r:") as tar:
         for member in tar:
             name = member.name
             parts = name.split("/")
-            if (not member.isfile() or not name or any(p in ("", ".", "..") for p in parts)
+            if (member.type != tarfile.REGTYPE or member.pax_headers or not name or any(p in ("", ".", "..") for p in parts)
                     or "\\" in name or name in files or member.size < 0):
                 raise ValueError("Invalid archive member")
             total += member.size
@@ -85,6 +111,7 @@ def verify(archive, expected, destination=None):
     actual = {k: {"size":len(v),"sha256":sha(v)} for k,v in files.items()}
     if manifest != {"format":"focus-relay-source","version":1,"files":actual}:
         raise ValueError("Manifest mismatch")
+    validate_inventory(files)
     if destination is not None:
         destination.mkdir(mode=0o700, parents=False, exist_ok=False)
         for name, data in sorted(files.items()):

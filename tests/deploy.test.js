@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {startReferenceRelay} from '../relay/reference.js';
 import {relayClient} from '../relay/client.js';
-import {backupVault,restoreVault} from '../deploy/backup.mjs';
+import {backupVault,recoverVault} from '../deploy/backup.mjs';
 import {createBookLedger} from '../book-ledger.js';
 import {projectFullExchange} from '../full-exchange.js';
 import {encryptFullExchange,decryptFullExchange} from '../encrypted-backup.js';
@@ -36,32 +36,92 @@ test('deterministic package verifies, refuses overwrite and runs extracted relay
   const consolePage=await fetch(relay.url+'/console/');assert.equal(consolePage.status,200);await consolePage.arrayBuffer();
  }finally{await relay.close()}
 }));
-test('online SQLite backup with live relay; exclusive restore retains exact snapshot and revocations',async()=>scope(async dir=>{
+test('online SQLite backup and quarantined recovery rotate all historical credentials',async()=>scope(async dir=>{
  const file=join(dir,'live.db'),saved=join(dir,'backup.db'),restored=join(dir,'restored.db');
  const relay=await startReferenceRelay({file,initialize:true});
  try{
   const c=relayClient(relay.url,relay.owner.token);
   const peer=await relayClient(relay.url,(await c.invite()).invitation).enroll();
-  await c.revoke(peer.deviceId);
+  const invite=await c.invite();
   const bytes=await payload(),pin=await c.write((await c.read()).pin,bytes);
-  const receipt=await backupVault(file,saved);assert.match(receipt.sha256,/^[a-f0-9]{64}$/);
+  const receipt=await backupVault(file,saved);
+  // Revocation and invitation consumption happen AFTER the saved copy.
+  await c.revoke(peer.deviceId);
+  const late=await relayClient(relay.url,invite.invitation).enroll();assert.match(receipt.sha256,/^[a-f0-9]{64}$/);
   assert.equal((await stat(saved)).mode&0o077,0);
   const original=await readFile(saved);
   await assert.rejects(backupVault(file,saved),/EEXIST/);assert.deepEqual(await readFile(saved),original);
-  assert.throws(()=>restoreVault(saved,restored,'0'.repeat(64)),/digest mismatch/);
-  assert.throws(()=>restoreVault(saved,file,receipt.sha256),/EEXIST/);
-  restoreVault(saved,restored,receipt.sha256);
+  assert.throws(()=>recoverVault(saved,restored,receipt.sha256),/confirmation/);
+  assert.throws(()=>recoverVault(saved,restored,'0'.repeat(64),{confirm:true}),/digest mismatch/);
+  assert.throws(()=>recoverVault(saved,file,receipt.sha256,{confirm:true}),/EEXIST/);
+  const recovery=recoverVault(saved,restored,receipt.sha256,{confirm:true});
+  assert.notEqual(recovery.pin.epoch,pin.epoch);assert.equal(recovery.pin.digest,pin.digest);assert.equal(recovery.requiresReenrollment,true);
+  assert.deepEqual(await readFile(saved),original);
   const recovered=await startReferenceRelay({file:restored});
   try{
-   const cc=relayClient(recovered.url,relay.owner.token),result=await cc.read(pin);
-   assert.deepEqual(result.pin,pin);assert.deepEqual(result.bytes,bytes);
+   const cc=relayClient(recovered.url,recovery.owner.token),result=await cc.read();
+   assert.deepEqual(result.pin,recovery.pin);await assert.rejects(cc.read(pin),/rollback/);assert.deepEqual(result.bytes,bytes);
    assert.equal((await decryptFullExchange(result.bytes,password)).domains.profile,'classic');
    await assert.rejects(relayClient(recovered.url,peer.token).read(),status(401));
+   await assert.rejects(relayClient(recovered.url,relay.owner.token).read(),status(401));
+   await assert.rejects(relayClient(recovered.url,late.token).read(),status(401));
+   await assert.rejects(relayClient(recovered.url,invite.invitation).enroll(),status(401));
+   assert.equal((await cc.devices()).devices.length,1);
    assert.equal(recovered.owner,null);
   }finally{await recovered.close()}
   // The live vault still progresses; backup cannot silently reset it.
   const newer=await c.write(pin,await payload());assert.equal(newer.revision,2);
-  assert.throws(()=>restoreVault(saved,restored,receipt.sha256),/EEXIST/);
+  assert.throws(()=>recoverVault(saved,restored,receipt.sha256,{confirm:true}),/EEXIST/);
   assert.equal((await c.read()).pin.revision,2);
  }finally{await relay.close()}
+}));
+
+test('package verifier rejects traversal, symlinks, unknown inventory and oversized expanded tar before extraction',async()=>scope(async dir=>{
+ const run=(...args)=>execFileSync('python3',['-B','deploy/package.py',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+ const good=join(dir,'good.tar.gz');run('build',good);
+ const script=String.raw`
+import sys, tarfile, gzip, io, json, hashlib
+from pathlib import Path
+root=Path(sys.argv[1])
+with tarfile.open(root/'good.tar.gz','r:gz') as t:
+    files={m.name:t.extractfile(m).read() for m in t}
+def put(t,name,data):
+    m=tarfile.TarInfo(name);m.size=len(data);t.addfile(m,io.BytesIO(data))
+for variant in ('traversal','link','inventory','duplicate'):
+    with tarfile.open(root/(variant+'.tar.gz'),'w:gz') as t:
+        copy=dict(files)
+        if variant=='inventory':
+            copy['unexpected.js']=b'not permitted'
+            manifest=json.loads(copy['MANIFEST.json'])
+            manifest['files']['unexpected.js']={'size':len(copy['unexpected.js']),'sha256':hashlib.sha256(copy['unexpected.js']).hexdigest()}
+            copy['MANIFEST.json']=json.dumps(manifest).encode()
+        for name,data in copy.items():put(t,name,data)
+        if variant=='traversal':put(t,'../escape',b'x')
+        if variant=='duplicate':put(t,'app.js',b'x')
+        if variant=='link':
+            m=tarfile.TarInfo('badlink');m.type=tarfile.SYMTYPE;m.linkname='/etc/passwd';t.addfile(m)
+with gzip.open(root/'expanded.tar.gz','wb') as f:f.write(b'\0'*(19*1024*1024))
+`;
+ execFileSync('python3',['-B','-c',script,dir]);
+ const {createHash}=await import('node:crypto');
+ for(const name of ['traversal','link','inventory','duplicate','expanded']){
+  const file=join(dir,name+'.tar.gz'),dest=join(dir,name+'-out'),sha=createHash('sha256').update(await readFile(file)).digest('hex');
+  assert.throws(()=>run('verify',file,sha,'--extract',dest));await assert.rejects(stat(dest),/ENOENT/);
+ }
+}));
+test('empty vault recovery rotates epoch and owner without inventing snapshot',async()=>scope(async dir=>{
+ const source=join(dir,'source.db'),saved=join(dir,'saved.db'),target=join(dir,'new.db');
+ const r=await startReferenceRelay({file:source,initialize:true});
+ const old=relayClient(r.url,r.owner.token),oldPin=(await old.read()).pin;
+ try{
+  const {sha256}=await backupVault(source,saved);
+  const rec=recoverVault(saved,target,sha256,{confirm:true});
+  assert.equal(rec.pin.revision,0);assert.notEqual(rec.pin.epoch,oldPin.epoch);
+  const fresh=await startReferenceRelay({file:target});
+  try{
+   assert.equal((await relayClient(fresh.url,rec.owner.token).read()).bytes,null);
+   await assert.rejects(relayClient(fresh.url,r.owner.token).read(),status(401));
+  }finally{await fresh.close()}
+  assert.deepEqual((await old.read()).pin,oldPin);
+ }finally{await r.close()}
 }));

@@ -59,3 +59,8 @@ Explicit test-only same-origin mount of the actual FOCUS app, with network dialo
 ## Beta 06c: reproducible offline source package
 
 A deterministic allowlisted source archive with pinned vendor verification, per-file SHA256 manifest and independent archive SHA256. A local rehearsal starts the extracted reference and exercises real HTTP. Online SQLite backup of an active test vault and exclusive restore into a new private file preserve the snapshot and access state at backup time. No overwrite of active data; older restored grants remain a recovery risk. No production service entrypoint or enabled HTTPS configuration. The public PWA is unchanged.
+
+
+## Beta 06d: quarantine recovery and package hardening
+
+Offline recovery into a new private file explicitly invalidates all historical device and invitation credentials, rotates vault identity and resets its revision while preserving ciphertext. The old vault and source backup are not modified; client pins reject the new epoch and re-enrollment is necessary. No automatic activation or pin reset. Archive verification bounds expansion and requires the expected source inventory and vendor hashes. Independent security review and production acceptance remain open.
