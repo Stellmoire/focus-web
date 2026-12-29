@@ -31,11 +31,11 @@ test('offline CLI initialization creates one private receipt and never overwrite
  assert.throws(()=>initializeVault(join(dir,'other.db'),join(dir,'other.db')),/separate/);
  const store=openRelayStore({file});try{assert.equal(store.status(owner.token).epoch,owner.epoch)}finally{store.close()}
 }));
-test('actual TLS CLI: trusted client, untrusted certificate refusal, authenticated CAS and same-origin policy', {timeout:30000},async()=>scope(async dir=>{
+test('actual TLS CLI: trusted client, untrusted certificate refusal, authenticated CAS and same-origin policy', {timeout:30000},async(t)=>scope(async dir=>{
  const file=join(dir,'vault.db'),receipt=join(dir,'owner.json'),{key,crt}=await cert(dir,'server','127.0.0.1');
  initializeVault(file,receipt);const owner=JSON.parse(await readFile(receipt,'utf8')),p=await port(),url='https://127.0.0.1:'+p;
  const child=spawn(process.execPath,['deploy/service.mjs','serve',file,key,crt,String(p)],{stdio:['ignore','pipe','pipe']});
- let output='',errors='';
+ let output='',errors='',workloadReceipt;
  child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>errors+=d);
  const stop=async()=>{if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill('SIGTERM');await exited}};
  try{
@@ -69,9 +69,11 @@ test('actual TLS CLI: trusted client, untrusted certificate refusal, authenticat
   ].join('\n');
   const trusted=await exec(process.execPath,['--input-type=module','-e',script,url,receipt],{env:{...process.env,NODE_EXTRA_CA_CERTS:crt,NODE_TLS_REJECT_UNAUTHORIZED:'1'},timeout:20000});
   assert.match(trusted.stdout,/TLS_TRUST_CAS_PASS/);
+  const workload=await exec(process.execPath,['tests/fixtures/relay-workload.mjs',url,receipt],{env:{...process.env,NODE_EXTRA_CA_CERTS:crt},timeout:20000});
+  const metrics=JSON.parse(workload.stdout);assert.equal(metrics.revision,5);assert.ok(metrics.bytes>3900000);workloadReceipt=metrics;t.diagnostic('TLS synthetic workload '+JSON.stringify(metrics));
  }finally{await stop()}
  assert.equal(child.exitCode,0);
- const store=openRelayStore({file});try{assert.equal(store.status(owner.token).revision,1)}finally{store.close()}
+ const store=openRelayStore({file});try{const saved=store.read(owner.token);assert.equal(saved.pin.revision,5);assert.equal(saved.pin.digest,workloadReceipt.digest);assert.equal(saved.bytes.length,workloadReceipt.bytes)}finally{store.close()}
 }));
 test('TLS startup rejects invalid identity, wrong key, unsafe file and missing database',async()=>scope(async dir=>{
  const file=join(dir,'vault.db'),receipt=join(dir,'owner.json'),good=await cert(dir,'good','127.0.0.1'),bad=await cert(dir,'bad','127.0.0.2');
